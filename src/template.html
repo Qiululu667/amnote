@@ -1010,7 +1010,7 @@ kbd{
   max-height:calc(100vh - var(--chrome-h) - var(--bnr-h, 0px) - 24px);overflow-y:auto;
   padding:14px 10px 16px;border-radius:18px;background:var(--card-face);box-shadow:var(--hm-float);z-index:1}
 .hm-main{flex:1;min-width:0;padding:12px 36px 130px}
-.hm-in{animation:hmIn .18s var(--ease-std)}
+.hm-enter .hm-in{animation:hmIn .18s var(--ease-std)}   /* 只在 paintStart 判定该放时挂 .hm-enter（自查 g13） */
 @keyframes hmIn{from{opacity:0;transform:translateY(4px)}}
 .hm-tr{height:32px;width:100%;display:flex;align-items:center;gap:7px;padding:0 10px;border-radius:7px;
   color:var(--t1);font-size:14px;font-weight:400;white-space:nowrap;cursor:pointer;position:relative;text-align:left}
@@ -1029,6 +1029,8 @@ kbd{
   background:rgba(var(--hm-ac),.18);animation:hmFlash 1.1s var(--ease-std) forwards;pointer-events:none}
 @keyframes hmFlash{to{opacity:0}}
 .hm-tr.hm-more{color:var(--t3);font-size:13px}
+/* 「最近打开」「再显示」是 button：按下也不缩，否则在行边上按下、抬起时落点出了缩小后的按钮，这一下就丢了（自查 D087 同类） */
+.hm-tr:active:not([disabled]){transform:none}
 .hm-tr.hm-gone{color:var(--t4)}
 .hm-tr .hm-gonetag{font-size:10px;color:var(--t4)}
 .hm-tr.on .hm-gonetag{color:var(--accent);opacity:.7}
@@ -1083,6 +1085,10 @@ button.hm-where:hover{color:var(--accent-ink);background:var(--accent-soft)}
   font-variant-numeric:tabular-nums;pointer-events:none}
 .hm-dt b{color:var(--accent-ink);font-weight:500;flex:none}
 .hm-dt .hm-last{white-space:pre}
+/* 按下去不缩（自查 D087）：全局 button:active{transform:scale(.98)} 一挂上，这颗按钮就成了
+   自己 ::after 的包含块，铺满整卡的 ::after 缩回按钮本身那一小块；在空白处按下、抬起时
+   落点已经不在按钮上，click 落到卡片 div，代理找不到 [data-open]。按下的反馈交给悬停那层底色。 */
+.hm-card .hm-open:active:not([disabled]){transform:none}
 .hm-card .hm-open:focus-visible{outline:none}
 .hm-card .hm-open:focus-visible::after{box-shadow:0 0 0 2px var(--accent)}
 .hm-morecards{margin-top:16px}
@@ -1098,7 +1104,7 @@ button.hm-where:hover{color:var(--accent-ink);background:var(--accent-soft)}
   .hm-last{display:none}
 }
 @media (max-width:760px) and (prefers-color-scheme:dark){:root:not([data-theme="light"]) .hm-side{background:var(--card-face)}}
-@media (prefers-reduced-motion:reduce){.hm-in,.hm-tr.hm-flash::after{animation:none}.hm-card,.hm-ch svg{transition:none}}
+@media (prefers-reduced-motion:reduce){.hm-enter .hm-in,.hm-tr.hm-flash::after{animation:none}.hm-card,.hm-ch svg{transition:none}}
 
 @media (max-width:900px){
   .home{padding:30px 26px 40px}
@@ -5672,13 +5678,14 @@ function paintStart(t, box){
   homeFix(t);
   const vk=t.hv+'|'+t.hsel;
   if(t.hvk!=null && t.hvk!==vk) t.htop=true;
+  const enter = t.hvk==null || t.hvk!==vk;        // 头一次画、换视图、换文件夹才放淡入；就地重画不放
   t.hvk=vk;
   t.hrec=homeRecSig();
   const main = t.hv==='folder' ? homeFolderHtml(t) : t.hv==='pins' ? homePinsHtml(t)
     : t.hv==='root' ? homeRootHtml(t) : homeRecentHtml(t);
   box.innerHTML=`<div class="hm-home">`
     + `<nav class="hm-side" aria-label="${esc(TR('文件夹'))}">${homeSideHtml(t)}</nav>`
-    + `<main class="hm-main">${main}</main></div>`;
+    + `<main class="hm-main${enter?' hm-enter':''}">${main}</main></div>`;
   const ns=box.querySelector('.hm-side');
   if(ns && sideTop!=null) ns.scrollTop=sideTop;
   let fel=null;
@@ -5698,6 +5705,22 @@ function paintStart(t, box){
   }
   /* 选中变了，「新建随手记」会落到哪本也跟着变：顶栏那颗的色点和读屏名一起改（只看当前标签） */
   if(t===active()) syncTopNew();
+}
+/* 开始页藏着（别的标签在前面）的时候也可能被悄悄重画（库刷新、别的开始页标签里展开收起），
+   那时读到的 scrollTop 是 0，左边文件夹卡又是新建的节点，滚动就丢了（自查 c03）。
+   所以离开时记下右边和左卡的滚动，回来时还回去；藏着期间换了视图或文件夹，右边回顶。 */
+function homeKeepScroll(t){
+  const p=paneOf(t), box=p && p.querySelector('.pagebox'), side=box && box.querySelector('.hm-side');
+  if(!box) return;
+  t.hkeep={y:box.scrollTop, sy:side ? side.scrollTop : 0, vk:t.hvk};
+}
+function homeBackScroll(t){
+  const k=t.hkeep; t.hkeep=null;
+  if(!k) return;
+  const p=paneOf(t), box=p && p.querySelector('.pagebox'), side=box && box.querySelector('.hm-side');
+  if(!box) return;
+  box.scrollTop = (k.vk===t.hvk) ? k.y : 0;
+  if(side) side.scrollTop=k.sy;
 }
 /* 「最近打开」的签名：路径＋打开时间，变了就说明该重画了。最多 12 条，现算就行。 */
 function homeRecSig(){
@@ -6588,11 +6611,13 @@ function showTab(id){
   closeUserPop();
   const prev=active();
   if(prev && prev.id!==id && prev.editing) flushSave(prev);   // 切文档强制落盘
+  if(prev && prev.id!==id && isStartTab(prev)) homeKeepScroll(prev);
   curTab=id;
   if(isStartTab(t)) HM_LAST=id;      // 云和 showInHome 回「上次待过的那个开始页」
   $$('#panes .pane').forEach(p=>p.classList.toggle('on', p.id==='pane-'+id));
   /* 开始页留着以后，别处打开过文件再切回来，「最近打开」和「上次停在」得跟上：
      上次画完之后 ST.recents 变过才悄悄重画（滚动、焦点留着），没变不动。 */
+  if(isStartTab(t)) homeBackScroll(t);
   if(isStartTab(t) && t.hrec!=null && t.hrec!==homeRecSig()) paintPage(t, {quiet:true});
   growAllEd();                       // 藏着时换过字的源码框（别的标签里点了「改用对方的」）这时才量得出高度，不量下半截被裁掉
   // 编辑区的判据看的是 #doc，所以 id 跟着当前这一份走
