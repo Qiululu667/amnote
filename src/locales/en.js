@@ -64,17 +64,11 @@ window.AMN_I18N["en"] = {
   "这里还空着": "Nothing here yet",
   "把 Markdown 或网页放进笔记库，它们会自动出现在这里。": "Put Markdown files or web pages in the vault and they show up here.",
   "文件留在原地，不上传，不改格式。": "Files stay where they are. Nothing is uploaded or reformatted.",
-  "看全部 {n} 篇": {
-    "one": "See all {n} note",
-    "other": "See all {n} notes"
-  },
   "再看 {n} 篇": {
     "one": "Show {n} more note",
     "other": "Show {n} more notes"
   },
   "最近打开": "Recently opened",
-  "这一类还没有": "Nothing of this type yet",
-  "换个类型看看，或者写点新的。": "Try another type, or write something new.",
   "收藏##eyebrow": "Pinned",
   "把常看的、喜欢的，留在手边。": "The ones you read often, kept within reach.",
   "收藏的笔记": "Pinned notes",
@@ -554,7 +548,6 @@ window.AMN_I18N["en"] = {
   "位置": "Location",
   "可以再添加一个文件夹当笔记本": "Add another folder as a notebook any time",
   "笔记本": "Notebook",
-  "切换到笔记本…": "Switch Notebook…",
   "已在 {nb} 新建": "New note in {nb}",
   "换一个": "Move it",
   "这一篇已经写过了，换本得自己搬": "You've already written in this one — move it in Finder",
