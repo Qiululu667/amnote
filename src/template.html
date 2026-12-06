@@ -5686,6 +5686,13 @@ function paintStart(t, box){
   box.innerHTML=`<div class="hm-home">`
     + `<nav class="hm-side" aria-label="${esc(TR('文件夹'))}">${homeSideHtml(t)}</nav>`
     + `<main class="hm-main${enter?' hm-enter':''}">${main}</main></div>`;
+  /* 淡入放完（或半路被藏起来打断）就把 hm-enter 摘掉：留着的话，标签切走再切回，
+     pane 从 display:none 回来，浏览器会把动画从头再放一遍 */
+  if(enter){
+    const hm=box.querySelector('.hm-main');
+    const off=e=>{ if(e.animationName==='hmIn') hm.classList.remove('hm-enter'); };
+    if(hm){ hm.addEventListener('animationend', off); hm.addEventListener('animationcancel', off); }
+  }
   const ns=box.querySelector('.hm-side');
   if(ns && sideTop!=null) ns.scrollTop=sideTop;
   let fel=null;
