@@ -25,6 +25,7 @@ window.AMN_I18N["en"] = {
   "开始": "Start",
   "搜索": "Search",
   "文件夹": "Folder",
+  "文件夹##标题": "Folders",
   "已收藏": "Pinned",
   "已取消收藏": "Removed from Pinned",
   "已放进「已收藏」": "Added to Pinned",
@@ -653,5 +654,24 @@ window.AMN_I18N["en"] = {
   "有 {n} 处存不进，这篇的改动先没存；原来的文件已经不在了（被删掉或改了名）。": {
     "one": "{n} block can't be saved, so this note's changes aren't saved yet. The original file is gone (deleted or renamed).",
     "other": "{n} blocks can't be saved, so this note's changes aren't saved yet. The original file is gone (deleted or renamed)."
-  }
+  },
+  "再显示 {n} 个（还有 {m} 个）": {
+    "one": "Show {n} more ({m} left)",
+    "other": "Show {n} more ({m} left)"
+  },
+  "添加笔记本": "Add notebook",
+  "在左边翻到这个文件夹": "Show this folder on the left",
+  "不在这十篇里？按 {kbd} 搜一搜。": "Not in these ten? Press {kbd} to search.",
+  "只看哪种文件": "Show only",
+  "这一层 {n} 篇": {
+    "one": "{n} note at this level",
+    "other": "{n} notes at this level"
+  },
+  "这一层没有 {kind} 文件。": "No {kind} files at this level.",
+  "这一层没有直接放文件。": "No files sit directly at this level.",
+  "它里面还有 {n} 个文件夹，在左边点开看。": {
+    "one": " It has {n} folder inside — open it on the left.",
+    "other": " It has {n} folders inside — open them on the left."
+  },
+  "还没有收藏。": "Nothing pinned yet."
 };

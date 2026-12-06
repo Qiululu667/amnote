@@ -211,6 +211,12 @@
   --nb-rose:#b04f66;   --nb-rose-soft:#f9ecef;
   --nb-plum:#96508d;   --nb-plum-soft:#f6ecf5;
   --nb-slate:#6c7686;  --nb-slate-soft:#eef0f3;
+
+  /* 开始页文件夹卡（首页文件夹下钻）：没有描边，三层很淡、很散、主要落在下方的影。
+     --hm-ac 是主题色的 RGB 三元组（Safari 15 没有 color-mix，小卡片的淡底靠它拼 rgba），
+     三种主题色 × 浅深各一份，见下面 data-accent 那几条。 */
+  --hm-float:0 1px 2px rgba(24,28,40,.03),0 10px 34px -8px rgba(24,28,40,.13),0 28px 60px -24px rgba(24,28,40,.10);
+  --hm-ac:138,99,180;
 }
 /* 八枚一次性写好的「挂色」类。下游一律写 var(--nb)，也可以内联 style="--nb:…"。 */
 .nb-blue  {--nb:var(--nb-blue);   --nb-soft:var(--nb-blue-soft)}
@@ -276,6 +282,8 @@
   --nb-rose:#df8fa4;   --nb-rose-soft:#432f36;
   --nb-plum:#cd92c8;   --nb-plum-soft:#3e2f3e;
   --nb-slate:#a3adbb;  --nb-slate-soft:#333944;
+  --hm-float:0 10px 34px -8px rgba(0,0,0,.42),0 28px 60px -24px rgba(0,0,0,.3);
+  --hm-ac:198,163,224;
 }}
 :root[data-theme="dark"]{
   --canvas:#1b1e24; --win:#252931; --side:#1b1e24; --chrome:#2a2734; --list:#1f232a;
@@ -327,20 +335,22 @@
   --nb-rose:#df8fa4;   --nb-rose-soft:#432f36;
   --nb-plum:#cd92c8;   --nb-plum-soft:#3e2f3e;
   --nb-slate:#a3adbb;  --nb-slate-soft:#333944;
+  --hm-float:0 10px 34px -8px rgba(0,0,0,.42),0 28px 60px -24px rgba(0,0,0,.3);
+  --hm-ac:198,163,224;
 }
 
 /* Theme colors are independent from light/dark appearance. */
 :root{--brand-filter:none}
-:root[data-accent="green"]{--accent:#3e765b;--accent-ink:#35664f;--accent-soft:#edf5ef;
+:root[data-accent="green"]{--hm-ac:62,118,91;--accent:#3e765b;--accent-ink:#35664f;--accent-soft:#edf5ef;
   --chrome:#deece3;--chrome-hi:#eaf4ee;--chrome-glow:rgba(150,195,166,.34);
   --chrome-search:#f0f7f2;--chrome-hover:#d3e5d9;--hl:rgba(62,118,91,.16);--brand-filter:hue-rotate(230deg)}
-:root[data-accent="blue"]{--accent:#496f9a;--accent-ink:#3e628a;--accent-soft:#edf3fa;
+:root[data-accent="blue"]{--hm-ac:73,111,154;--accent:#496f9a;--accent-ink:#3e628a;--accent-soft:#edf3fa;
   --chrome:#dfeaf5;--chrome-hi:#edf4fb;--chrome-glow:rgba(157,192,224,.34);
   --chrome-search:#f1f6fc;--chrome-hover:#d5e3f2;--hl:rgba(73,111,154,.16);--brand-filter:hue-rotate(285deg)}
-:root[data-accent="green"][data-theme="dark"]{--accent:#a5d3b9;--accent-ink:#a5d3b9;--accent-soft:#2c4035;--chrome:#24342d;--chrome-hi:#2e4136;--chrome-glow:rgba(165,211,185,.16);--chrome-search:#304238;--chrome-hover:#3a4d41;--hl:rgba(165,211,185,.20)}
-@media(prefers-color-scheme:dark){:root[data-accent="green"]:not([data-theme="light"]){--accent:#a5d3b9;--accent-ink:#a5d3b9;--accent-soft:#2c4035;--chrome:#24342d;--chrome-hi:#2e4136;--chrome-glow:rgba(165,211,185,.16);--chrome-search:#304238;--chrome-hover:#3a4d41;--hl:rgba(165,211,185,.20)}}
-:root[data-accent="blue"][data-theme="dark"]{--accent:#abc9ec;--accent-ink:#abc9ec;--accent-soft:#2c3c51;--chrome:#263243;--chrome-hi:#303e52;--chrome-glow:rgba(171,201,236,.16);--chrome-search:#314057;--chrome-hover:#3a4960;--hl:rgba(171,201,236,.20)}
-@media(prefers-color-scheme:dark){:root[data-accent="blue"]:not([data-theme="light"]){--accent:#abc9ec;--accent-ink:#abc9ec;--accent-soft:#2c3c51;--chrome:#263243;--chrome-hi:#303e52;--chrome-glow:rgba(171,201,236,.16);--chrome-search:#314057;--chrome-hover:#3a4960;--hl:rgba(171,201,236,.20)}}
+:root[data-accent="green"][data-theme="dark"]{--hm-ac:165,211,185;--accent:#a5d3b9;--accent-ink:#a5d3b9;--accent-soft:#2c4035;--chrome:#24342d;--chrome-hi:#2e4136;--chrome-glow:rgba(165,211,185,.16);--chrome-search:#304238;--chrome-hover:#3a4d41;--hl:rgba(165,211,185,.20)}
+@media(prefers-color-scheme:dark){:root[data-accent="green"]:not([data-theme="light"]){--hm-ac:165,211,185;--accent:#a5d3b9;--accent-ink:#a5d3b9;--accent-soft:#2c4035;--chrome:#24342d;--chrome-hi:#2e4136;--chrome-glow:rgba(165,211,185,.16);--chrome-search:#304238;--chrome-hover:#3a4d41;--hl:rgba(165,211,185,.20)}}
+:root[data-accent="blue"][data-theme="dark"]{--hm-ac:171,201,236;--accent:#abc9ec;--accent-ink:#abc9ec;--accent-soft:#2c3c51;--chrome:#263243;--chrome-hi:#303e52;--chrome-glow:rgba(171,201,236,.16);--chrome-search:#314057;--chrome-hover:#3a4960;--hl:rgba(171,201,236,.20)}
+@media(prefers-color-scheme:dark){:root[data-accent="blue"]:not([data-theme="light"]){--hm-ac:171,201,236;--accent:#abc9ec;--accent-ink:#abc9ec;--accent-soft:#2c3c51;--chrome:#263243;--chrome-hi:#303e52;--chrome-glow:rgba(171,201,236,.16);--chrome-search:#314057;--chrome-hover:#3a4960;--hl:rgba(171,201,236,.20)}}
 /* Explicit brand hooks never recolor user content or avatars. */
 .amn-brand-icon{filter:var(--brand-filter)}
 
@@ -985,6 +995,106 @@ kbd{
   transition:background-color var(--d-base) ease,color var(--d-base) ease}
 .see-all:hover{background:var(--hover);color:var(--t1)}
 .see-all svg{width:14px;height:14px}
+
+/* ═══ 开始页 · 文件夹下钻（hm-）══════════════
+   左边一块悬浮的文件夹卡（没有描边，--hm-float 三层淡影），右边是最近十篇或
+   选中文件夹里的文件，小卡片从左往右排。不套 .home：1050 的版心管不着这一版。
+   字号四档：24 标题、14 名字、13 灰字、12 时间和数字；一行里的字 line-height 20px。
+   对齐：右边标题行（36 高）和左边「最近打开」那行同一条中线；右边卡片上沿和左边
+   第一个树行上沿同一条线。账是这么配平的（改一处要连着改）：
+     左：外边距 12 ＋ 卡片上内边距 14 ＋「最近打开」32 ＋ 小标题 41（16＋20＋5）＝ 99
+     右：外边距 12 ＋ 右栏上内边距 12 ＋ 标题行 36 ＋ 标题行下 39 ＝ 99
+   中线：左 12＋14＋16 ＝ 42，右 12＋12＋18 ＝ 42。 */
+.hm-home{display:flex;align-items:flex-start;min-height:100%;padding:12px 0 12px 12px}
+.hm-side{position:sticky;top:12px;align-self:flex-start;flex:none;width:248px;
+  max-height:calc(100vh - var(--chrome-h) - var(--bnr-h, 0px) - 24px);overflow-y:auto;
+  padding:14px 10px 16px;border-radius:18px;background:var(--card-face);box-shadow:var(--hm-float);z-index:1}
+.hm-main{flex:1;min-width:0;padding:12px 36px 130px}
+.hm-in{animation:hmIn .18s var(--ease-std)}
+@keyframes hmIn{from{opacity:0;transform:translateY(4px)}}
+.hm-tr{height:32px;width:100%;display:flex;align-items:center;gap:7px;padding:0 10px;border-radius:7px;
+  color:var(--t1);font-size:14px;font-weight:400;white-space:nowrap;cursor:pointer;position:relative;text-align:left}
+.hm-tr:hover{background:var(--hover)}
+.hm-tr>svg{flex:none;width:16px;height:16px}
+.hm-tr .hm-nm{overflow:hidden;text-overflow:ellipsis;min-width:0;line-height:20px}
+.hm-tr .hm-n{margin-left:auto;padding-left:8px;color:var(--t4);font-size:12px;font-weight:400;line-height:20px;font-variant-numeric:tabular-nums}
+.hm-ch{width:16px;height:16px;margin:0 -2px;flex:none;display:grid;place-items:center;color:var(--t4);border-radius:4px}
+.hm-ch svg{width:12px;height:12px;transition:transform .16s var(--ease-std)}
+.hm-tr[aria-expanded="true"]>.hm-ch svg{transform:rotate(90deg)}
+.hm-ch.none{visibility:hidden}
+.hm-ch:hover{color:var(--t1)}
+.hm-tr.on{background:var(--accent-soft);color:var(--accent-ink);font-weight:500}
+.hm-tr.on .hm-n{font-weight:400}
+.hm-tr.hm-flash::after{content:"";position:absolute;left:0;top:0;right:0;bottom:0;border-radius:7px;
+  background:rgba(var(--hm-ac),.18);animation:hmFlash 1.1s var(--ease-std) forwards;pointer-events:none}
+@keyframes hmFlash{to{opacity:0}}
+.hm-tr.hm-more{color:var(--t3);font-size:13px}
+.hm-star{color:var(--pin);display:grid;place-items:center;width:14px;height:16px;margin:0 -3px;flex:none}
+.hm-star svg{width:14px;height:14px}
+.hm-lab{font-size:12px;line-height:20px;color:var(--t3);padding:16px 10px 5px;display:flex;align-items:center}
+.hm-lab button{margin-left:auto;width:20px;height:20px;border-radius:5px;display:grid;place-items:center;color:var(--t4)}
+.hm-lab button:hover{background:var(--hover);color:var(--t2)}
+.hm-lab button svg{width:14px;height:14px}
+/* 右边标题行：36 高，和左边「最近打开」同一条中线；下面 39 到卡片上沿 */
+.hm-main .home-greeting{height:36px;margin:0 0 39px;align-items:center}
+.hm-main .uchip{width:36px;height:36px}
+.hm-main h1{font-size:24px;font-weight:600;line-height:1.25;letter-spacing:.01em;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hm-main h1 .scan{font-size:13px;font-weight:400;margin-left:12px;vertical-align:middle;letter-spacing:0}
+.hm-main h1 .scan:not(.scan-busy):not(.scan-off){display:none}
+.hm-main .greet-who>div{min-width:0}
+.hm-main .tipcard{margin:-19px 0 20px}
+.hm-bh{display:flex;align-items:center;gap:12px;height:36px;margin:0 0 39px;flex-wrap:nowrap;min-width:0}
+.hm-bh h1{flex:none;max-width:60%}
+.hm-sub{font-size:13px;line-height:20px;color:var(--t3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.hm-seg{margin-left:auto;font-size:13px;display:flex;gap:4px;flex:none}
+.hm-seg button{color:var(--t3);padding:3px 8px;border-radius:6px;line-height:20px}
+.hm-seg button:hover{color:var(--t1)}
+.hm-seg button[aria-pressed="true"]{color:var(--t1);font-weight:600;background:var(--field)}
+.hm-vac{color:var(--t3);font-size:14px;line-height:20px;padding:6px 0;margin:0}
+/* 小卡片：图标和时间同一行（时间钉右上角），名字最多两行，底下一行灰字 */
+.hm-files{display:grid;grid-template-columns:repeat(auto-fill,minmax(184px,1fr));gap:12px}
+.hm-card{position:relative;display:flex;flex-direction:column;align-items:flex-start;height:128px;padding:14px;border-radius:14px;
+  background:rgba(var(--hm-ac),.055);min-width:0;
+  transition:background-color .15s var(--ease-std),transform .15s var(--ease-std),box-shadow .15s var(--ease-std)}
+.hm-card:hover{background:rgba(var(--hm-ac),.1);transform:translateY(-1px);box-shadow:0 6px 16px rgba(var(--hm-ac),.12)}
+:root[data-theme="dark"] .hm-card{background:rgba(255,255,255,.045)}
+:root[data-theme="dark"] .hm-card:hover{background:rgba(255,255,255,.08);box-shadow:0 6px 16px rgba(0,0,0,.25)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .hm-card{background:rgba(255,255,255,.045)}
+  :root:not([data-theme="light"]) .hm-card:hover{background:rgba(255,255,255,.08);box-shadow:0 6px 16px rgba(0,0,0,.25)}}
+.hm-open{display:flex;flex-direction:column;align-items:flex-start;width:100%;min-width:0;text-align:left;border-radius:14px}
+.hm-open::after{content:"";position:absolute;left:0;top:0;right:0;bottom:0;border-radius:14px}
+.hm-card .nthumb{width:28px;height:28px}
+.hm-tt{margin-top:10px;font-size:14px;font-weight:500;line-height:20px;color:var(--t1);width:100%;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.hm-where,.hm-ds{margin-top:auto;font-size:12px;line-height:18px;color:var(--t3);max-width:100%;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left;flex:none}
+.hm-ds{width:100%}
+button.hm-where{position:relative;z-index:1;border-radius:5px;padding:1px 4px;margin:auto -4px -1px}
+button.hm-where:hover{color:var(--accent-ink);background:var(--accent-soft)}
+/* 时间贴右上角。「上次停在 · 」排在时间左边；一行放不下时它折到第二行、被裁掉，只剩时间
+   （英文那句长、窄卡片上的日期长，都会遇到）。row-reverse：DOM 里时间在前，保证留下的是时间。 */
+.hm-dt{position:absolute;top:14px;right:14px;left:50px;height:28px;overflow:hidden;
+  display:flex;flex-direction:row-reverse;flex-wrap:wrap;justify-content:flex-start;align-content:flex-start;
+  font-size:12px;line-height:28px;color:var(--t4);white-space:nowrap;
+  font-variant-numeric:tabular-nums;pointer-events:none}
+.hm-dt b{color:var(--accent-ink);font-weight:500;flex:none}
+.hm-dt .hm-last{white-space:pre}
+.hm-card .hm-open:focus-visible{outline:none}
+.hm-card .hm-open:focus-visible::after{box-shadow:0 0 0 2px var(--accent)}
+.hm-morecards{margin-top:16px}
+.hm-below{font-size:12px;line-height:20px;color:var(--t4);margin:16px 0 0;padding-left:2px}
+.hm-below kbd{font:12px/18px var(--ui);background:var(--field);border:0;border-radius:5px;padding:1px 6px;color:var(--t2)}
+@media (max-width:760px){
+  .hm-home{flex-direction:column;align-items:stretch;padding:0}
+  .hm-side{position:relative;top:auto;width:auto;align-self:stretch;max-height:36vh;padding:14px 10px;border-radius:0;
+    background:var(--win);box-shadow:0 10px 24px -14px rgba(24,28,40,.16)}
+  :root[data-theme="dark"] .hm-side{background:var(--card-face)}
+  .hm-main{padding:26px 22px 170px}
+  .hm-files{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .hm-last{display:none}
+}
+@media (max-width:760px) and (prefers-color-scheme:dark){:root:not([data-theme="light"]) .hm-side{background:var(--card-face)}}
+@media (prefers-reduced-motion:reduce){.hm-in,.hm-tr.hm-flash::after{animation:none}.hm-card{transition:none}}
 
 @media (max-width:900px){
   .home{padding:30px 26px 40px}
@@ -2937,11 +3047,16 @@ const DEF_ST={sbw:224, side:true, toc:true, bookmarks:false, recents:[],
   cfgAdv:false,         /* 「高级」那段的折叠区展没展开 */
   nb:'',                /* 5.7 当前笔记本的名字。'' ＝「全部」，单库时恒为 '' */
   nbMark:'',            /* 5.7 存储里那些路径的形态：'' ＝无前缀，'multi' ＝带笔记本名前缀 */
-  rel:false};           /* 5.8 阅读页左列画的是关联面板还是大纲。默认关着，永不自动弹 */
+  rel:false,            /* 5.8 阅读页左列画的是关联面板还是大纲。默认关着，永不自动弹 */
+  homeOpen:[]};         /* 开始页左边文件夹卡里展开着的文件夹（前缀路径）。全体开始页标签共用，封顶 300 条；
+                           选中的是哪一个不落盘，只记在标签对象上（t.hsel） */
 /* 整个键不存在＝这台机器第一次打开门户。只认「没有 tp-state」这一种情况：
    老用户哪怕把每个值都改回默认，键也还在，提示卡不会突然冒出来。 */
 const FRESH_PROFILE = (()=>{ try{ return localStorage.getItem('tp-state')===null }catch(e){ return false } })();
 let ST=Object.assign({}, DEF_ST, (()=>{ try{ return JSON.parse(localStorage.getItem('tp-state')||'{}') }catch(e){ return {} } })());
+/* 「当前笔记本」开关退役（首页文件夹下钻，定案 3）：开始页不再画笔记本条，
+   最近打开、⌘K 默认都看所有本。老档案里存着的名字读进来就归空。 */
+ST.nb='';
 let stSaveT=null;
 /* 该整页重来、却因为有没存住的字停下的那一次（5.7 笔记本翻面，见 reloadForNb）。
    挂着的这段时间一个字都别往 localStorage 写：手上是旧形态的路径，写回去就把
@@ -3078,7 +3193,7 @@ function relFromAbs(abs){
 }
 
 /* ── 存储里的路径迁移 ──────────────────────
-   tp-state 里存路径的只有三处：pins[]、recents[].路径、lastPath。
+   tp-state 里存路径的有四处：pins[]、recents[].路径、lastPath、homeOpen[]（开始页文件夹卡展开着的文件夹）。
    `nbMark` 记着它们此刻是什么形态：'' ＝无前缀，'multi' ＝带笔记本名前缀。
    服务端说的模式跟它对不上就迁一次：
      单 → 多：老键只可能属于主笔记本，统一加上主笔记本名前缀；
@@ -3098,6 +3213,9 @@ function nbMapStored(fn){
     return p ? Object.assign({}, r, {路径:p}) : null;
   }).filter(Boolean);
   if(ST.lastPath) ST.lastPath=fn(ST.lastPath)||'';
+  // 开始页文件夹卡的展开状态也是前缀路径，跟着一起翻面
+  const ho=Array.isArray(ST.homeOpen)?ST.homeOpen:[];
+  ST.homeOpen=[...new Set(ho.map(p=>typeof p==='string' && p ? fn(p) : '').filter(Boolean))];
 }
 function nbMigrate(mode, mainName){
   const want = mode==='多' ? 'multi' : '';
@@ -4998,7 +5116,7 @@ function paintPage(t, opt){
   if(k==='search') paintSerp(t, box);
   else if(k==='folder') paintFolder(t, box);
   else if(k==='pins') paintPins(t, box);
-  else paintStart(box);
+  else paintStart(t, box);
   wireAvatars(box);
   if(quiet) box.scrollTop=y;
   else pageEnter(box);
@@ -5034,6 +5152,66 @@ function prunePins(){
 }
 function openPins(newTab){
   navigate(makeEntry('pins', {title:TR('已收藏')}), {newTab:!!newTab});
+}
+
+/* ── 开始页的数据（首页文件夹下钻）──────────────
+   左边文件夹卡的树：每本一棵 relTree(book)，单库只有一棵 relTree('')。
+   按 items 缓存：setTree 换表时作废（HM_TREES=null）；items 被就地加了一条
+   （openFreshNote）时靠长度对不上也会重建。 */
+let HM_TREES=null;
+function homeTrees(){
+  if(HM_TREES && HM_TREES.src===items && HM_TREES.len===items.length) return HM_TREES.map;
+  const map=new Map();
+  if(NB.multi) NB.list.forEach(n=>map.set(n.名字, relTree(n.名字)));
+  else map.set('', relTree(''));
+  HM_TREES={src:items, len:items.length, map};
+  return map;
+}
+/* 节点的子文件夹，按 relCmp 排好，排一次记在节点上。 */
+function homeKids(node){
+  if(!node._kids) node._kids=[...node.dirs.values()].sort((a,b)=>relCmp(a.name,b.name));
+  return node._kids;
+}
+/* 前缀路径 → 树上的节点。多本时第一段是笔记本名（那一本的根），单库直接从根往下走。
+   找不到回 null。 */
+function homeNode(path){
+  const p=String(path||'');
+  if(!p) return null;
+  const trees=homeTrees();
+  const segs=p.split('/');
+  let node;
+  if(NB.multi){ node=trees.get(segs[0]); segs.shift(); }
+  else node=trees.get('');
+  for(let n=0;node && n<segs.length;n++) node=node.dirs.get(segs[n]);
+  return node || null;
+}
+/* 展开着的文件夹（前缀路径的 Set）。存储里塞了坏东西也不炸。 */
+function homeOpenSet(){
+  return new Set((Array.isArray(ST.homeOpen)?ST.homeOpen:[]).filter(p=>typeof p==='string' && p));
+}
+function setHomeOpen(set){
+  let arr=[...set];
+  if(arr.length>300) arr=arr.slice(arr.length-300);   // 封顶 300，挤掉最早展开的
+  ST.homeOpen=arr; saveST();
+}
+/* 已经不在的文件夹从展开表里剔掉。跟 prunePins 同一道闸：笔记本列表没落地、
+   或者树还是空的，路径形态可能对不上，不剪。 */
+function pruneHomeOpen(){
+  if(!nbReady || !items.length) return;
+  const arr=Array.isArray(ST.homeOpen)?ST.homeOpen:[];
+  if(!arr.length) return;
+  const next=arr.filter(p=>typeof p==='string' && p && homeNode(p));
+  if(next.length!==arr.length){ ST.homeOpen=next; saveST(); }
+}
+/* 开始页「最近打开」的十篇。排序口径跟 pageDocs('start') 一样（先按 ST.recents 的
+   次序，其余按修改时间倒序），但不吃类型筛、不吃当前笔记本，只收 md / html。 */
+function homeRecent(){
+  const rank=new Map();
+  (ST.recents||[]).forEach((r,n)=>{ if(r&&r.路径&&!rank.has(r.路径)) rank.set(r.路径, n); });
+  const at=i=>rank.has(i.路径)?rank.get(i.路径):9999;
+  return items.filter(i=>{ const k=kindOf(i); return k==='md'||k==='html'; })
+    .sort((a,b)=>(at(a)-at(b)) || ((b.修改时间||0)-(a.修改时间||0)))
+    .slice(0,10);
 }
 
 /* ── 卡片清单 ────────────────────────────
@@ -5444,7 +5622,7 @@ function resumeHtml(i){
   </button>`;
 }
 
-function paintStart(box){
+function paintStart(t, box){
   if(!box) return;
   const tip=`<p class="home-tip">${icon('search',13)} ${TR('想找以前写过的内容？按 {kbd} 搜一搜。',{kbd:'<kbd>⌘ K</kbd>'})}</p>`;
   if(!items.length){
@@ -5454,52 +5632,246 @@ function paintStart(box){
     box.innerHTML=`<div class="home">
       ${greetingHtml('','',
         greetOn()?greetTitle():TR('今天，想记下什么？'),TR('笔记库已经就位，就差第一篇。'),{scan:true, avatar:true})}
-      ${nbStripHtml(NB.cur)}
       ${emptyHtml(TR('这里还空着'),esc(TR('把 Markdown 或网页放进笔记库，它们会自动出现在这里。'))+'<br>'+esc(TR('文件留在原地，不上传，不改格式。')),{big:true, buttons:btns})}
       </div>`;
     return;
   }
-  const all=pageDocs('start');
-  const last=resumeDoc();
-  /* 续读大卡就是第 1 行的放大版（brief §1.5）：有大卡时列表从第 2 篇起，
-     段头那个「n 篇」跟着少一篇；没有大卡就整列画。
-     **扣掉大卡之后的这个 rest 才是这一屏的口径**——段头、空态、底下那颗
-     「看全部」都按它算，拿 all 说话会在小库上自相矛盾（5.10 审查 P2）。
-     行数 11 而不是 12：ST.recents 只存 12 条，大卡吃掉第 1 条，列表再画 12 行
-     的话最后一行必然落在 rank=9999 档上、只能回落 mtime，时间列永远有一行
-     对不上「打开于」（审查 S6）。brief §1.5 写的也是「其余 11 篇进列表」。
-     没有大卡时照旧 12 行——那 12 条都在 recents 里，时间列一样是齐的。 */
-  const rest=last ? all.filter(i=>i.路径!==last.路径) : all;
-  const shown=rest.slice(0, rest.length<all.length ? 11 : 12);
-  const cur=NB.cur;
-  // 标题右边那个数报的是这一屏画了几张，不是库里一共几篇——数跟眼睛看到的对得上。
-  // 装不下的走下面那条去库根，文件夹页里接着翻。
-  // 「全部」模式下没有库根可去（§4b.7），这一条不画。
-  const rootOfPage = NB.multi ? cur : '';
-  const more=(rest.length>shown.length && (!NB.multi || cur))
-    ? `<button type="button" class="see-all" data-folder="${esc(rootOfPage)}">${icon('folder',14)}<span>${esc(TR('看全部 {n} 篇',{n:all.length}))}</span></button>`
+  /* 非空库：左边悬浮的文件夹卡，右边是最近十篇或选中文件夹里的文件（首页文件夹下钻）。
+     不套 .home：那 1050 的版心管不着这一版。 */
+  const side=box.querySelector('.hm-side');
+  const sideTop=side ? side.scrollTop : null;
+  const fe=document.activeElement;
+  const focusHp=(fe && box.contains(fe) && fe.closest('[data-hp]')) ? fe.closest('[data-hp]').dataset.hp : null;
+  homeFix(t);
+  const main = t.hv==='folder' ? homeFolderHtml(t) : t.hv==='pins' ? homePinsHtml(t) : homeRecentHtml(t);
+  box.innerHTML=`<div class="hm-home">`
+    + `<nav class="hm-side" aria-label="${esc(TR('文件夹'))}">${homeSideHtml(t)}</nav>`
+    + `<main class="hm-main">${main}</main></div>`;
+  const ns=box.querySelector('.hm-side');
+  if(ns && sideTop!=null) ns.scrollTop=sideTop;
+  if(focusHp!=null){
+    const el=box.querySelector(`[data-hp="${CSS.escape(focusHp)}"]`);
+    if(el) el.focus({preventScroll:true});
+  }
+  if(t.hflash){
+    const el=box.querySelector(`.hm-tr[data-hp="${CSS.escape(t.hflash)}"]`);
+    t.hflash='';
+    if(el && ns){
+      el.classList.add('hm-flash');
+      const r=el.getBoundingClientRect(), sr=ns.getBoundingClientRect();
+      if(r.top<sr.top || r.bottom>sr.bottom) ns.scrollTop+=r.top-sr.top-(sr.height-r.height)/2;
+    }
+  }
+}
+/* 标签对象上的首页状态（不落盘）：hv＝recent | folder | pins，hsel＝选中的前缀路径，
+   hfilter＝all | md | html，hshown＝每个文件夹已显示几个子文件夹。
+   选中的文件夹没了（删了、改名了）就退到最近的还在的上级，再没有就回「最近打开」。 */
+const HM_BATCH=40;
+function homeFix(t){
+  if(t.hv!=='folder' && t.hv!=='pins') t.hv='recent';
+  if(t.hfilter!=='md' && t.hfilter!=='html') t.hfilter='all';
+  if(!t.hshown || typeof t.hshown!=='object') t.hshown={};
+  if(t.hv!=='folder'){ t.hsel=''; return; }
+  let p=String(t.hsel||'');
+  while(p && !homeNode(p)){ const at=p.lastIndexOf('/'); p=at<0 ? '' : p.slice(0,at); }
+  if(!p){ t.hv='recent'; t.hsel=''; return; }
+  if(p!==t.hsel){ t.hsel=p; t.hfilter='all'; }
+}
+/* 顶层文件夹用配置里起的别名（relDirLabel），更深的用原名，笔记本用本名。 */
+function homeLabel(path){
+  const segs=String(path||'').split('/');
+  const d=bookDepth();
+  if(segs.length===d) return segs[0];                       // 多本：笔记本那一行
+  const name=segs[segs.length-1];
+  return relDirLabel(name, path, d ? segs[0] : '');
+}
+/* 一条前缀路径的显示：每一段换成显示名，用 › 连。 */
+function homeTrail(path){
+  const segs=String(path||'').split('/').filter(Boolean);
+  return segs.map((s,n)=>homeLabel(segs.slice(0,n+1).join('/'))).join(' › ');
+}
+function homeTreeRow(node, depth, t, open, book){
+  const k=node.path, kids=homeKids(node), has=kids.length>0, on=has && open.has(k);
+  const sel=t.hv==='folder' && t.hsel===k;
+  const lead = (depth===0 && book) ? nbDot(book) : '';
+  const name = depth===0 && book ? book : homeLabel(k);
+  let h=`<div class="hm-tr${sel?' on':''}" role="treeitem" aria-level="${depth+1}" aria-selected="${sel}"`
+    + (has?` aria-expanded="${on}"`:'')
+    + ` tabindex="-1" data-hp="${esc(k)}" data-hsel="${esc(k)}" title="${esc(name)}" style="padding-left:${10+depth*18}px">`
+    + `<span class="hm-ch${has?'':' none'}"${has?` data-htog="${esc(k)}"`:''} aria-hidden="true">${icon('chevron-right',12)}</span>`
+    + lead + `<span class="hm-nm">${esc(name)}</span><span class="hm-n num">${node.n}</span></div>`;
+  if(on){
+    const lim=Math.max(HM_BATCH, +t.hshown[k]||0);
+    h+=`<div role="group">`+kids.slice(0,lim).map(d=>homeTreeRow(d, depth+1, t, open, '')).join('');
+    if(kids.length>lim){
+      const rest=kids.length-lim;
+      h+=`<button type="button" class="hm-tr hm-more" data-hmore="${esc(k)}" style="padding-left:${10+(depth+1)*18+21}px">`
+        + `${esc(TR('再显示 {n} 个（还有 {m} 个）',{n:Math.min(HM_BATCH, rest), m:rest}))}</button>`;
+    }
+    h+=`</div>`;
+  }
+  return h;
+}
+function homeSideHtml(t){
+  const open=homeOpenSet();
+  const trees=homeTrees();
+  let rows='';
+  if(NB.multi){
+    NB.list.forEach(n=>{ const tr=trees.get(n.名字); if(tr) rows+=homeTreeRow(tr, 0, t, open, n.名字); });
+  }else{
+    /* 单库没有「本」这一层：唯一那本的顶层文件夹直接平铺 */
+    const tr=trees.get('');
+    if(tr) rows+=homeKids(tr).map(d=>homeTreeRow(d, 0, t, open, '')).join('');
+  }
+  const pinN=homePins().length, pinOn=t.hv==='pins';
+  rows+=`<div class="hm-tr${pinOn?' on':''}" role="treeitem" aria-level="1" aria-selected="${pinOn}" tabindex="-1"`
+    + ` data-hp="@pins" data-hpins="1" style="padding-left:10px">`
+    + `<span class="hm-ch none" aria-hidden="true">${icon('chevron-right',12)}</span>`
+    + `<span class="hm-star" aria-hidden="true">${icon('star',14)}</span>`
+    + `<span class="hm-nm">${esc(TR('已收藏'))}</span><span class="hm-n num">${pinN}</span></div>`;
+  const rec=t.hv==='recent';
+  return `<button type="button" class="hm-tr hm-rec${rec?' on':''}" data-hp="@recent" data-hrecent="1" aria-current="${rec?'page':'false'}">`
+      + `${icon('clock',16)}<span class="hm-nm">${esc(TR('最近打开'))}</span></button>`
+    + `<div class="hm-lab"><span>${esc(NB.multi ? TR('笔记本##标题') : TR('文件夹##标题'))}</span>`
+    + `<button type="button" data-act="addnb" aria-label="${esc(TR('添加笔记本'))}" title="${esc(TR('添加笔记本'))}">${icon('plus',14)}</button></div>`
+    + `<div class="hm-tree" role="tree" aria-label="${esc(TR('文件夹'))}">${rows}</div>`;
+}
+/* 收藏里还在库里的那些，按 ST.pins 的次序。 */
+function homePins(){
+  const map=new Map(items.map(i=>[i.路径, i]));
+  return (Array.isArray(ST.pins)?ST.pins:[]).map(p=>map.get(p))
+    .filter(i=>i && (kindOf(i)==='md' || kindOf(i)==='html'));
+}
+/* 一张小卡片。mode＝'recent'：底行是所在文件夹（第二颗按钮，点了翻到那个文件夹），
+   时间是上次打开；别的：底行是一句摘要，时间是修改时间。
+   卡片本体是 [data-open][data-kind] 那颗按钮，打开、右键菜单、中键都走现成的代理；
+   整卡可点靠它的 ::after 铺满，路径按钮抬 z-index 压在上面。按钮不嵌按钮。 */
+function homeCardHtml(i, mode, first){
+  const rel=i.路径, k=kindOf(i)==='html'?'html':'md', title=cleanTitle(i);
+  const open=`<button type="button" class="hm-open" data-open="${esc(rel)}" data-kind="${k}" title="${esc(title)}"`
+    + ` aria-label="${esc(TR('打开 {title}',{title}))}">${thumbHtml(i)}<span class="hm-tt">${esc(title)}</span></button>`;
+  if(mode!=='recent'){
+    return `<div class="hm-card" role="listitem">${open}<span class="hm-ds">${esc(rowDesc(i))}</span>`
+      + `<span class="hm-dt num">${esc(fmtWhen(i.修改时间))}</span></div>`;
+  }
+  const at=rel.lastIndexOf('/');
+  const dir=at<0 ? '' : rel.slice(0, at);
+  let where;
+  if(dir) where=`<button type="button" class="hm-where" data-hgoto="${esc(dir)}" title="${esc(TR('在左边翻到这个文件夹'))}">${esc(homeTrail(dir))}</button>`;
+  else where=`<span class="hm-where">${esc(TR('库根'))}</span>`;
+  const when=esc(fmtWhen(openedAt(rel) || i.修改时间));
+  const dt = first ? `<b>${when}</b><b class="hm-last">${esc(TR('上次停在'))} · </b>` : when;
+  return `<div class="hm-card" role="listitem">${open}${where}<span class="hm-dt num">${dt}</span></div>`;
+}
+function homeRecentHtml(t){
+  const list=homeRecent();
+  const r0=(ST.recents||[])[0];
+  const lastP=r0 && r0.路径;
+  const cards=list.map((i,n)=>homeCardHtml(i, 'recent', n===0 && i.路径===lastP)).join('');
+  return `<div class="hm-in">`
+    + greetingHtml('','', greetOn()?greetTitle():TR('今天，想记下什么？'), '', {scan:true, avatar:true})
+    + tipsCardHtml()
+    + `<div class="hm-files" role="list">${cards}</div>`
+    + `<p class="hm-below">${TR('不在这十篇里？按 {kbd} 搜一搜。',{kbd:'<kbd>⌘ K</kbd>'})}</p></div>`;
+}
+/* 右边的标题行（文件夹视图和已收藏视图共用）：大字、灰字、右边三段筛选。 */
+function homeHeadHtml(t, name, sub, any){
+  const seg=[['all',TR('全部')],['md','Markdown'],['html','HTML']].map(([v,l])=>
+    `<button type="button" data-hfilter="${v}" aria-pressed="${t.hfilter===v}">${esc(l)}</button>`).join('');
+  return `<div class="hm-bh"><h1>${esc(name)}</h1><span class="hm-sub">${esc(sub)}</span>`
+    + (any?`<div class="hm-seg" role="group" aria-label="${esc(TR('只看哪种文件'))}">${seg}</div>`:'')+`</div>`;
+}
+function homeFilesHtml(t, key, list){
+  const n=cardsBatch(t, key);
+  const more = list.length>n
+    ? `<button type="button" class="see-all hm-morecards" data-act="morecards">${icon('chevron-down',14)}<span>${esc(TR('再看 {n} 篇',{n:Math.min(CARDS_BATCH, list.length-n)}))}</span></button>`
     : '';
-  /* 5.8：副句不再复述大卡。问候开着又有大卡，那一句就是多余的——上次停在哪儿，
-     底下那张卡自己写着。没有大卡才问一句今天想写什么；问候关着的话这句已经当了
-     大标题，副句同样不画。 */
-  const sub = (greetOn() && !last) ? TR('今天，想记下什么？') : '';
-  /* 大卡把这一屏唯一的一篇吃掉了（库里统共就这一篇，写完第一篇就是这个画面）：
-     段头和列表整块不画。再来一句「这一类还没有」是自相矛盾——那一篇明明就在
-     上面的大卡里（审查 P2）。`all.length` 那一半是分寸：筛成「网页」而库里一篇
-     网页都没有时 all 本来就是空的，那句「这一类还没有」是对的，照画。 */
-  const recent = (!shown.length && all.length) ? ''
-    : `${sectionHead(TR('最近打开'), shown.length)}
-    ${rowsHtml(shown, emptyHtml(TR('这一类还没有'),esc(TR('换个类型看看，或者写点新的。'))), {opened:true})}`;
-  box.innerHTML=`<div class="home">
-    ${greetingHtml('','',
-      greetOn()?greetTitle():TR('今天，想记下什么？'),sub,{scan:true, avatar:true})}
-    ${nbStripHtml(cur)}
-    ${(NB.multi && !cur) ? '' : startChipsHtml()}
-    ${last?resumeHtml(last):''}
-    ${tipsCardHtml()}
-    ${recent}
-    ${more}
-    ${tip}</div>`;
+  return `<div class="hm-files" role="list">${list.slice(0,n).map(i=>homeCardHtml(i,'file')).join('')}</div>${more}`;
+}
+function homeFolderHtml(t){
+  const path=t.hsel, node=homeNode(path);
+  const here=filesInFolder(path).filter(i=>{ const k=kindOf(i); return k==='md'||k==='html'; });
+  const f=t.hfilter;
+  const list=(f==='all' ? here : here.filter(i=>kindOf(i)===f)).slice()
+    .sort((a,b)=>(b.修改时间||0)-(a.修改时间||0));
+  const segs=path.split('/');
+  const trail = segs.length>1 ? homeTrail(path)+' · ' : '';
+  const sub = trail + TR('这一层 {n} 篇',{n:here.length});
+  let body;
+  if(list.length) body=homeFilesHtml(t, 'home|'+path+'|'+f, list);
+  else if(here.length) body=`<p class="hm-vac">${esc(TR('这一层没有 {kind} 文件。',{kind:f==='html'?'HTML':'Markdown'}))}</p>`;
+  else{
+    const kids=node ? homeKids(node).length : 0;
+    body=`<p class="hm-vac">${esc(TR('这一层没有直接放文件。'))}${kids?esc(TR('它里面还有 {n} 个文件夹，在左边点开看。',{n:kids})):''}</p>`;
+  }
+  return `<div class="hm-in">${homeHeadHtml(t, homeLabel(path), sub, here.length>0)}${body}</div>`;
+}
+function homePinsHtml(t){
+  const all=homePins(), f=t.hfilter;
+  const list=f==='all' ? all : all.filter(i=>kindOf(i)===f);
+  let body;
+  if(list.length) body=homeFilesHtml(t, 'home|@pins|'+f, list);
+  else if(all.length) body=`<p class="hm-vac">${esc(TR('这一层没有 {kind} 文件。',{kind:f==='html'?'HTML':'Markdown'}))}</p>`;
+  else body=`<p class="hm-vac">${esc(TR('还没有收藏。'))}</p>`;
+  return `<div class="hm-in">${homeHeadHtml(t, TR('已收藏'), TR('{n} 篇',{n:all.length}), all.length>0)}${body}</div>`;
+}
+/* 开始页的点击（newPane 里 .pagebox 那个代理调它）。认得就处理完回 true。 */
+function homeClick(t, e){
+  if(kindOfTab(t)!=='start') return false;
+  const q=s=>e.target.closest(s);
+  let el;
+  if((el=q('[data-hgoto]'))){ homeGoto(t, el.dataset.hgoto); return true; }
+  if((el=q('[data-htog]'))){ homeToggle(t, el.dataset.htog); return true; }
+  if((el=q('[data-hmore]'))){
+    const k=el.dataset.hmore;
+    t.hshown[k]=Math.max(HM_BATCH, +t.hshown[k]||0)+HM_BATCH;
+    paintPage(t, {quiet:true}); return true;
+  }
+  if(q('[data-hpins]')){
+    if(t.hv!=='pins') t.hfilter='all';
+    t.hv='pins'; t.hsel='';
+    paintPage(t, {quiet:true}); return true;
+  }
+  if((el=q('[data-hsel]'))){ homeSelect(t, el.dataset.hsel); return true; }
+  if(q('[data-hrecent]')){ t.hv='recent'; t.hsel=''; paintPage(t, {quiet:true}); return true; }
+  if((el=q('[data-hfilter]'))){ t.hfilter=el.dataset.hfilter; paintPage(t, {quiet:true}); return true; }
+  return false;
+}
+/* 选中并展开（有子文件夹的话）。 */
+function homeSelect(t, k){
+  const node=homeNode(k); if(!node) return;
+  if(!(t.hv==='folder' && t.hsel===k)) t.hfilter='all';
+  t.hv='folder'; t.hsel=k;
+  const open=homeOpenSet();
+  if(homeKids(node).length && !open.has(k)){ open.add(k); setHomeOpen(open); repaintPages(); return; }
+  paintPage(t, {quiet:true});
+}
+/* 只展开／收起。收起时选中的文件夹要是藏进去了，就改选被收起的这个。 */
+function homeToggle(t, k){
+  const open=homeOpenSet();
+  if(open.has(k)) open.delete(k); else open.add(k);
+  if(!open.has(k) && t.hv==='folder' && t.hsel && t.hsel.indexOf(k+'/')===0){ t.hsel=k; t.hfilter='all'; }
+  setHomeOpen(open);
+  repaintPages();
+}
+/* 翻到某个文件夹：上级都展开、排在「再显示」后面就放出来、选中、闪一下那一行。 */
+function homeGoto(t, path){
+  const p=String(path||'');
+  if(!homeNode(p)) return;
+  const segs=p.split('/');
+  const open=homeOpenSet();
+  // 上级逐层展开：多本从笔记本那一行起，单库从顶层文件夹起，自己不展开
+  for(let n=1;n<segs.length;n++){
+    const par=segs.slice(0,n).join('/');
+    open.add(par);
+    const pn=homeNode(par);
+    const at=pn ? homeKids(pn).findIndex(d=>d.name===segs[n]) : -1;
+    if(at>=HM_BATCH) t.hshown[par]=Math.max(+t.hshown[par]||HM_BATCH, at+1);
+  }
+  if(!(t.hv==='folder' && t.hsel===p)) t.hfilter='all';
+  t.hv='folder'; t.hsel=p; t.hflash=p;
+  setHomeOpen(open);
+  repaintPages();
 }
 function paintPins(t, box){
   box=box||(paneOf(t)&&paneOf(t).querySelector('.pagebox'));
@@ -5708,8 +6080,17 @@ function syncHomeDot(){
   if(!d){ d=document.createElement('i'); d.setAttribute('aria-hidden','true'); h.appendChild(d); }
   d.className='nd sm '+NB.cls(cur);
 }
-/* 新建随手记会落到哪一本。跟 newNote() 同一条：聚焦的那本，不然默认本。单本没有名字。 */
-function noteTarget(){ return NB.multi ? (NB.cur || NB.default) : ''; }
+/* 新建随手记会落到哪一本（newNote() 也走这一条）：当前标签是开始页、左边选着
+   某个文件夹或笔记本，就是它所在的那一本；不然默认本。单本没有名字。 */
+function noteTarget(){
+  if(!NB.multi) return '';
+  const t=active();
+  if(t && isStartTab(t) && t.hv==='folder' && t.hsel){
+    const b=NB.of(t.hsel);
+    if(b) return b;
+  }
+  return NB.default;
+}
 function syncTopNew(){
   const btn=$('#topNew'); if(!btn) return;
   const book=noteTarget();
@@ -6707,6 +7088,9 @@ function newPane(t){
     if(pin){ e.preventDefault(); e.stopPropagation(); togglePin(pin.dataset.pin); return; }
     const flt=e.target.closest('[data-filter]');
     if(flt){ ST.homeFilter=flt.dataset.filter; saveST(); repaintPages(); return; }
+    /* 开始页左边的文件夹卡、右边的筛选和卡片底下那条路径（data-h*）。
+       必须在 [data-open] 之前：卡片里的路径按钮压在整卡那颗打开按钮上面。 */
+    if(homeClick(t, e)) return;
     const row=e.target.closest('[data-open]');
     if(row){
       const rel=row.dataset.open;
@@ -11040,7 +11424,8 @@ function setTree(t){
   /* 换表之前留一份「路径 → 修改时间」，下面作废关联面板的链接缓存要用。 */
   const prevMtime=new Map(items.map(i=>[i.路径, i.修改时间||0]));
   items=docs.map(docItem);
-  prepItems(); syncNotePv(); prunePins();
+  HM_TREES=null;                                  // 换了表，开始页文件夹卡的树重建
+  prepItems(); syncNotePv(); prunePins(); pruneHomeOpen();
   buildNav(); render();
   syncScanChip();
   /* 笔记本列表刚到（solo 窗口、首屏 /__tree 比 /__status 快）：
@@ -12109,9 +12494,10 @@ async function newNote(){
   const cur=active(); if(cur && cur.editing) flushSave(cur);
   const {日, 紧}=ymdParts();
   const body='# '+UNTITLED_LOCAL+'\n\n';
-  /* 只看笔记本条：聚焦某一本就落它的随手记，「全部」落默认笔记本（P5）。
-     **不看正在读的是哪一本**——那不是一种模式，看它规则就变成两条了。 */
-  const book = NB.multi ? (NB.cur || NB.default) : '';
+  /* 落在哪一本见 noteTarget()：开始页左边选着某个文件夹／笔记本就进那一本，
+     别的情形一律进默认笔记本。**不看正在读的是哪一本**——那不是一种模式，
+     看它规则就变成两条了。笔记本条（「当前笔记本」开关）已经退役。 */
+  const book = noteTarget();
   const dir = noteDirOf(book);
   newNoteBusy=true;
   try{
