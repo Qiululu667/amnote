@@ -1029,6 +1029,9 @@ kbd{
   background:rgba(var(--hm-ac),.18);animation:hmFlash 1.1s var(--ease-std) forwards;pointer-events:none}
 @keyframes hmFlash{to{opacity:0}}
 .hm-tr.hm-more{color:var(--t3);font-size:13px}
+.hm-tr.hm-gone{color:var(--t4)}
+.hm-tr .hm-gonetag{font-size:10px;color:var(--t4)}
+.hm-tr.on .hm-gonetag{color:var(--accent);opacity:.7}
 .hm-tr:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;border-radius:7px}   /* 往里收：侧卡会裁掉往外的那圈 */
 .hm-star{color:var(--pin);display:grid;place-items:center;width:14px;height:16px;margin:0 -3px;flex:none}
 .hm-star svg{width:14px;height:14px}
@@ -5193,9 +5196,29 @@ function homeNode(path){
 function homeOpenSet(){
   return new Set((Array.isArray(ST.homeOpen)?ST.homeOpen:[]).filter(p=>typeof p==='string' && p));
 }
+/* 展开表是「最近用到在后」的队列：展开、翻到、选中时用到的各级上级都挪到队尾（homeTouch）。
+   封顶 300 从队头挤，但任何一个开始页标签当前选中文件夹的上级链（连它自己）不挤——
+   挤了 homeFix 会把选中弹回上级（复审 N-1）。 */
+function homeTouch(open, path){
+  const segs=String(path||'').split('/');
+  for(let n=1;n<segs.length;n++){
+    const par=segs.slice(0,n).join('/');
+    if(open.has(par)) open.delete(par);
+    open.add(par);
+  }
+}
 function setHomeOpen(set){
   let arr=[...set];
-  if(arr.length>300) arr=arr.slice(arr.length-300);   // 封顶 300，挤掉最早展开的
+  if(arr.length>300){
+    const keep=new Set();
+    TABS.forEach(t=>{
+      if(!isStartTab(t) || t.hv!=='folder' || !t.hsel) return;
+      const segs=String(t.hsel).split('/');
+      for(let n=1;n<=segs.length;n++) keep.add(segs.slice(0,n).join('/'));
+    });
+    let over=arr.length-300;
+    arr=arr.filter(p=>{ if(over>0 && !keep.has(p)){ over--; return false; } return true; });
+  }
   ST.homeOpen=arr; saveST();
 }
 /* 已经不在的文件夹从展开表里剔掉。跟 prunePins 同一道闸：笔记本列表没落地、
@@ -5718,13 +5741,16 @@ function homeTrail(path){
 function homeTreeRow(node, depth, t, open, book){
   const k=node.path, kids=homeKids(node), has=kids.length>0, on=has && open.has(k);
   const sel=t.hv==='folder' && t.hsel===k;
-  const lead = (depth===0 && book) ? nbDot(book) : '';
+  // 笔记本的文件夹不见了（状态＝离线）：照原来笔记本条的样子，空心点、变灰、数字那格写「找不到」
+  const gone = depth===0 && !!book && NB.offline(book);
+  const lead = (depth===0 && book) ? nbDot(book, {gone}) : '';
   const name = depth===0 && book ? book : homeLabel(k);
-  let h=`<div class="hm-tr${sel?' on':''}" role="treeitem" aria-level="${depth+1}" aria-selected="${sel}"`
+  let h=`<div class="hm-tr${sel?' on':''}${gone?' hm-gone':''}" role="treeitem" aria-level="${depth+1}" aria-selected="${sel}"`
     + (has?` aria-expanded="${on}"`:'')
     + ` tabindex="-1" data-hp="${esc(k)}" data-hsel="${esc(k)}" title="${esc(name)}" style="padding-left:${10+depth*18}px">`
     + `<span class="hm-ch${has?'':' none'}"${has?` data-htog="${esc(k)}"`:''} aria-hidden="true">${icon('chevron-right',12)}</span>`
-    + lead + `<span class="hm-nm">${esc(name)}</span><span class="hm-n num">${node.n}</span></div>`;
+    + lead + `<span class="hm-nm">${esc(name)}</span>`
+    + (gone ? `<span class="hm-n hm-gonetag">${esc(TR('找不到'))}</span>` : `<span class="hm-n num">${node.n}</span>`) + `</div>`;
   if(on){
     const lim=Math.max(HM_BATCH, +t.hshown[k]||0);
     h+=`<div role="group">`+kids.slice(0,lim).map(d=>homeTreeRow(d, depth+1, t, open, '')).join('');
@@ -5827,6 +5853,12 @@ function homeFilesHtml(t, key, list){
 }
 function homeFolderHtml(t){
   const path=t.hsel, node=homeNode(path);
+  const gb=NB.multi ? NB.of(path) : '';
+  if(gb && NB.offline(gb)){
+    /* 那本的文件夹在磁盘上不见了：不写「这一层 0 篇」，标题旁写「找不到」，正文用设置里那句 */
+    return `<div class="hm-in">${homeHeadHtml(t, homeLabel(path), TR('找不到'), false)}`
+      + `<p class="hm-vac">${esc(TR('找不到这个文件夹'))}</p></div>`;
+  }
   const here=filesInFolder(path).filter(i=>{ const k=kindOf(i); return k==='md'||k==='html'; });
   const f=t.hfilter;
   const list=(f==='all' ? here : here.filter(i=>kindOf(i)===f)).slice()
@@ -5936,7 +5968,9 @@ function homeSelect(t, k){
   if(!(t.hv==='folder' && t.hsel===k)) t.hfilter='all';
   t.hv='folder'; t.hsel=k;
   const open=homeOpenSet();
+  homeTouch(open, k);                          // 正在用的上级挪到队尾，封顶时不先挤它们
   if(homeKids(node).length && !open.has(k)){ open.add(k); setHomeOpen(open); repaintPages(); return; }
+  setHomeOpen(open);
   paintPage(t, {quiet:true});
 }
 /* 只展开／收起。收起时选中的文件夹要是藏进去了，就改选被收起的这个。 */
@@ -5962,7 +5996,7 @@ function homeGoto(t, path){
   // 上级逐层展开：多本从笔记本那一行起，单库从顶层文件夹起，自己不展开
   for(let n=1;n<segs.length;n++){
     const par=segs.slice(0,n).join('/');
-    open.add(par);
+    open.delete(par); open.add(par);           // 已展开的也挪到队尾（最近用到在后）
     const pn=homeNode(par);
     const at=pn ? homeKids(pn).findIndex(d=>d.name===segs[n]) : -1;
     if(at>=HM_BATCH) t.hshown[par]=Math.max(+t.hshown[par]||HM_BATCH, at+1);
@@ -6213,7 +6247,7 @@ function noteTarget(){
   const t=active();
   if(t && isStartTab(t) && t.hv==='folder' && t.hsel){
     const b=NB.of(t.hsel);
-    if(b) return b;
+    if(b && !NB.offline(b)) return b;        // 选着的那本找不到了：回落默认本（顶栏、⌘K 跟着一致）
   }
   return NB.default;
 }
