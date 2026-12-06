@@ -1029,6 +1029,7 @@ kbd{
   background:rgba(var(--hm-ac),.18);animation:hmFlash 1.1s var(--ease-std) forwards;pointer-events:none}
 @keyframes hmFlash{to{opacity:0}}
 .hm-tr.hm-more{color:var(--t3);font-size:13px}
+.hm-tr:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;border-radius:7px}   /* 往里收：侧卡会裁掉往外的那圈 */
 .hm-star{color:var(--pin);display:grid;place-items:center;width:14px;height:16px;margin:0 -3px;flex:none}
 .hm-star svg{width:14px;height:14px}
 .hm-lab{font-size:12px;line-height:20px;color:var(--t3);padding:16px 10px 5px;display:flex;align-items:center}
@@ -5151,6 +5152,7 @@ function prunePins(){
   if(next.length!==arr.length){ ST.pins=next; saveST(); }
 }
 function openPins(newTab){
+  if(showInHome('@pins')) return;
   navigate(makeEntry('pins', {title:TR('已收藏')}), {newTab:!!newTab});
 }
 
@@ -5643,16 +5645,19 @@ function paintStart(t, box){
   const fe=document.activeElement;
   const focusHp=(fe && box.contains(fe) && fe.closest('[data-hp]')) ? fe.closest('[data-hp]').dataset.hp : null;
   homeFix(t);
-  const main = t.hv==='folder' ? homeFolderHtml(t) : t.hv==='pins' ? homePinsHtml(t) : homeRecentHtml(t);
+  const main = t.hv==='folder' ? homeFolderHtml(t) : t.hv==='pins' ? homePinsHtml(t)
+    : t.hv==='root' ? homeRootHtml(t) : homeRecentHtml(t);
   box.innerHTML=`<div class="hm-home">`
     + `<nav class="hm-side" aria-label="${esc(TR('文件夹'))}">${homeSideHtml(t)}</nav>`
     + `<main class="hm-main">${main}</main></div>`;
   const ns=box.querySelector('.hm-side');
   if(ns && sideTop!=null) ns.scrollTop=sideTop;
+  let fel=null;
   if(focusHp!=null){
-    const el=box.querySelector(`[data-hp="${CSS.escape(focusHp)}"]`);
-    if(el) el.focus({preventScroll:true});
+    fel=box.querySelector(`[data-hp="${CSS.escape(focusHp)}"]`);
+    if(fel) fel.focus({preventScroll:true});
   }
+  homeRove(box, fel);
   if(t.hflash){
     const el=box.querySelector(`.hm-tr[data-hp="${CSS.escape(t.hflash)}"]`);
     t.hflash='';
@@ -5668,7 +5673,8 @@ function paintStart(t, box){
    选中的文件夹没了（删了、改名了）就退到最近的还在的上级，再没有就回「最近打开」。 */
 const HM_BATCH=40;
 function homeFix(t){
-  if(t.hv!=='folder' && t.hv!=='pins') t.hv='recent';
+  if(t.hv==='root' && !homeRootFiles().length) t.hv='recent';
+  if(t.hv!=='folder' && t.hv!=='pins' && t.hv!=='root') t.hv='recent';
   if(t.hfilter!=='md' && t.hfilter!=='html') t.hfilter='all';
   if(!t.hshown || typeof t.hshown!=='object') t.hshown={};
   if(t.hv!=='folder'){ t.hsel=''; return; }
@@ -5705,7 +5711,7 @@ function homeTreeRow(node, depth, t, open, book){
     h+=`<div role="group">`+kids.slice(0,lim).map(d=>homeTreeRow(d, depth+1, t, open, '')).join('');
     if(kids.length>lim){
       const rest=kids.length-lim;
-      h+=`<button type="button" class="hm-tr hm-more" data-hmore="${esc(k)}" style="padding-left:${10+(depth+1)*18+21}px">`
+      h+=`<button type="button" class="hm-tr hm-more" data-hmore="${esc(k)}" data-hp="@more:${esc(k)}" tabindex="-1" style="padding-left:${10+(depth+1)*18+21}px">`
         + `${esc(TR('再显示 {n} 个（还有 {m} 个）',{n:Math.min(HM_BATCH, rest), m:rest}))}</button>`;
     }
     h+=`</div>`;
@@ -5721,6 +5727,15 @@ function homeSideHtml(t){
   }else{
     /* 单库没有「本」这一层：唯一那本的顶层文件夹直接平铺 */
     const tr=trees.get('');
+    /* 库根下直接放着文件：树顶多一行「库根」，数字是根上那几篇 */
+    const rootN=homeRootFiles().length;
+    if(rootN){
+      const ro=t.hv==='root';
+      rows+=`<div class="hm-tr${ro?' on':''}" role="treeitem" aria-level="1" aria-selected="${ro}" tabindex="-1"`
+        + ` data-hp="@root" data-hroot="1" title="${esc(TR('库根'))}" style="padding-left:10px">`
+        + `<span class="hm-ch none" aria-hidden="true">${icon('chevron-right',12)}</span>`
+        + `<span class="hm-nm">${esc(TR('库根'))}</span><span class="hm-n num">${rootN}</span></div>`;
+    }
     if(tr) rows+=homeKids(tr).map(d=>homeTreeRow(d, 0, t, open, '')).join('');
   }
   const pinN=homePins().length, pinOn=t.hv==='pins';
@@ -5730,7 +5745,7 @@ function homeSideHtml(t){
     + `<span class="hm-star" aria-hidden="true">${icon('star',14)}</span>`
     + `<span class="hm-nm">${esc(TR('已收藏'))}</span><span class="hm-n num">${pinN}</span></div>`;
   const rec=t.hv==='recent';
-  return `<button type="button" class="hm-tr hm-rec${rec?' on':''}" data-hp="@recent" data-hrecent="1" aria-current="${rec?'page':'false'}">`
+  return `<button type="button" class="hm-tr hm-rec${rec?' on':''}" data-hp="@recent" data-hrecent="1" tabindex="-1" aria-current="${rec?'page':'false'}">`
       + `${icon('clock',16)}<span class="hm-nm">${esc(TR('最近打开'))}</span></button>`
     + `<div class="hm-lab"><span>${esc(NB.multi ? TR('笔记本##标题') : TR('文件夹##标题'))}</span>`
     + `<button type="button" data-act="addnb" aria-label="${esc(TR('添加笔记本'))}" title="${esc(TR('添加笔记本'))}">${icon('plus',14)}</button></div>`
@@ -5758,6 +5773,7 @@ function homeCardHtml(i, mode, first){
   const dir=at<0 ? '' : rel.slice(0, at);
   let where;
   if(dir) where=`<button type="button" class="hm-where" data-hgoto="${esc(dir)}" title="${esc(TR('在左边翻到这个文件夹'))}">${esc(homeTrail(dir))}</button>`;
+  else if(homeRootFiles().length) where=`<button type="button" class="hm-where" data-hgoto="@root" title="${esc(TR('在左边翻到这个文件夹'))}">${esc(TR('库根'))}</button>`;
   else where=`<span class="hm-where">${esc(TR('库根'))}</span>`;
   const when=esc(fmtWhen(openedAt(rel) || i.修改时间));
   const dt = first ? `<b>${when}</b><b class="hm-last">${esc(TR('上次停在'))} · </b>` : when;
@@ -5806,6 +5822,19 @@ function homeFolderHtml(t){
   }
   return `<div class="hm-in">${homeHeadHtml(t, homeLabel(path), sub, here.length>0)}${body}</div>`;
 }
+/* 单库的库根：根上直接放的那几篇，跟文件夹视图一个样子。 */
+function homeRootFiles(){
+  if(NB.multi) return [];
+  return filesInFolder('').filter(i=>{ const k=kindOf(i); return k==='md'||k==='html'; });
+}
+function homeRootHtml(t){
+  const here=homeRootFiles(), f=t.hfilter;
+  const list=(f==='all' ? here : here.filter(i=>kindOf(i)===f)).slice()
+    .sort((a,b)=>(b.修改时间||0)-(a.修改时间||0));
+  const body = list.length ? homeFilesHtml(t, 'home|@root|'+f, list)
+    : `<p class="hm-vac">${esc(TR('这一层没有 {kind} 文件。',{kind:f==='html'?'HTML':'Markdown'}))}</p>`;
+  return `<div class="hm-in">${homeHeadHtml(t, TR('库根'), TR('这一层 {n} 篇',{n:here.length}), here.length>0)}${body}</div>`;
+}
 function homePinsHtml(t){
   const all=homePins(), f=t.hfilter;
   const list=f==='all' ? all : all.filter(i=>kindOf(i)===f);
@@ -5814,6 +5843,44 @@ function homePinsHtml(t){
   else if(all.length) body=`<p class="hm-vac">${esc(TR('这一层没有 {kind} 文件。',{kind:f==='html'?'HTML':'Markdown'}))}</p>`;
   else body=`<p class="hm-vac">${esc(TR('还没有收藏。'))}</p>`;
   return `<div class="hm-in">${homeHeadHtml(t, TR('已收藏'), TR('{n} 篇',{n:all.length}), all.length>0)}${body}</div>`;
+}
+/* 文件夹卡的键盘：整张卡只有一行 tabindex=0（roving），Tab 进来落在它上面。
+   落点：有焦点的那行 > 选中的那行 > 第一行。上下（含「最近打开」「已收藏」）、
+   Home/End 走行；右＝展开，已展开就进第一个子文件夹；左＝收起，已收起就回上级；
+   回车/空格＝点它。字母不在这里管，照旧交给全局那条去 ⌘K。 */
+function homeRows(box){ return [...box.querySelectorAll('.hm-side [data-hp]')]; }
+function homeRove(box, el){
+  const rows=homeRows(box); if(!rows.length) return;
+  const pick = (el && rows.includes(el)) ? el : (rows.find(r=>r.classList.contains('on')) || rows[0]);
+  rows.forEach(r=>r.setAttribute('tabindex', r===pick ? '0' : '-1'));
+}
+function homeKey(t, box, e){
+  if(kindOfTab(t)!=='start' || e.metaKey || e.ctrlKey || e.altKey) return;
+  const row=e.target.closest && e.target.closest('.hm-side [data-hp]'); if(!row) return;
+  const rows=homeRows(box), at=rows.indexOf(row);
+  const go=el=>{ if(!el) return; homeRove(box, el); el.focus(); };
+  const k=e.key;
+  if(k==='ArrowDown'){ e.preventDefault(); go(rows[at+1]); return; }
+  if(k==='ArrowUp'){ e.preventDefault(); go(rows[at-1]); return; }
+  if(k==='Home'){ e.preventDefault(); go(rows[0]); return; }
+  if(k==='End'){ e.preventDefault(); go(rows[rows.length-1]); return; }
+  if(k==='Enter' || k===' '){ e.preventDefault(); row.click(); return; }
+  const exp=row.getAttribute('aria-expanded');
+  if(k==='ArrowRight'){
+    e.preventDefault();
+    if(exp==='false'){ homeToggle(t, row.dataset.hsel); return; }
+    if(exp==='true'){
+      const g=row.nextElementSibling;
+      go(g && g.getAttribute('role')==='group' ? g.querySelector('[data-hp]') : null);
+    }
+    return;
+  }
+  if(k==='ArrowLeft'){
+    e.preventDefault();
+    if(exp==='true'){ homeToggle(t, row.dataset.hsel); return; }
+    const g=row.parentElement;
+    if(g && g.getAttribute('role')==='group') go(g.previousElementSibling);
+  }
 }
 /* 开始页的点击（newPane 里 .pagebox 那个代理调它）。认得就处理完回 true。 */
 function homeClick(t, e){
@@ -5830,6 +5897,11 @@ function homeClick(t, e){
   if(q('[data-hpins]')){
     if(t.hv!=='pins') t.hfilter='all';
     t.hv='pins'; t.hsel='';
+    paintPage(t, {quiet:true}); return true;
+  }
+  if(q('[data-hroot]')){
+    if(t.hv!=='root') t.hfilter='all';
+    t.hv='root'; t.hsel='';
     paintPage(t, {quiet:true}); return true;
   }
   if((el=q('[data-hsel]'))){ homeSelect(t, el.dataset.hsel); return true; }
@@ -5857,6 +5929,12 @@ function homeToggle(t, k){
 /* 翻到某个文件夹：上级都展开、排在「再显示」后面就放出来、选中、闪一下那一行。 */
 function homeGoto(t, path){
   const p=String(path||'');
+  if(p==='@root'){
+    if(!homeRootFiles().length) return;
+    if(t.hv!=='root') t.hfilter='all';
+    t.hv='root'; t.hsel=''; t.hflash='@root';
+    paintPage(t, {quiet:true}); return;
+  }
   if(!homeNode(p)) return;
   const segs=p.split('/');
   const open=homeOpenSet();
@@ -5872,6 +5950,32 @@ function homeGoto(t, path){
   t.hv='folder'; t.hsel=p; t.hflash=p;
   setHomeOpen(open);
   repaintPages();
+}
+/* 旧入口（文件夹芯片 ⌘ 单击、「打开所在文件夹」、关联面板、随手记文件夹、已收藏）一律回首页：
+   有开始页标签就切过去（优先上次待过的），没有就开一个；再在左边翻到 target。
+   target：前缀路径；'' ＝库根（单库根上有文件时）否则最近打开；'@pins'＝已收藏。
+   文件夹已经不在了就停在最近打开。SOLO 没有开始页，回 false 让调用方走老路。 */
+var HM_LAST=null;     // var：showTab 在前面也可能先用到
+function homeTabPick(){
+  return TABS.find(x=>x.id===HM_LAST && isStartTab(x)) || TABS.find(x=>isStartTab(x)) || null;
+}
+function showInHome(target){
+  if(SOLO) return false;
+  let t=active();
+  if(!(t && isStartTab(t))){
+    t=homeTabPick();
+    if(t){ enterReader(); showTab(t.id); }
+    else{ t=openStartTab(); if(!t) return false; }
+  }
+  const p=String(target==null ? '' : target);
+  if(p==='@pins'){
+    if(t.hv!=='pins') t.hfilter='all';
+    t.hv='pins'; t.hsel=''; t.hflash='@pins';
+  }else if(p && p!=='@root' && homeNode(p)){ homeGoto(t, p); return true; }
+  else if((p==='' || p==='@root') && homeRootFiles().length){ homeGoto(t, '@root'); return true; }
+  else{ t.hv='recent'; t.hsel=''; }
+  paintPage(t, {quiet:true});
+  return true;
 }
 function paintPins(t, box){
   box=box||(paneOf(t)&&paneOf(t).querySelector('.pagebox'));
@@ -6429,6 +6533,7 @@ function showTab(id){
   const prev=active();
   if(prev && prev.id!==id && prev.editing) flushSave(prev);   // 切文档强制落盘
   curTab=id;
+  if(isStartTab(t)) HM_LAST=id;      // 云和 showInHome 回「上次待过的那个开始页」
   $$('#panes .pane').forEach(p=>p.classList.toggle('on', p.id==='pane-'+id));
   growAllEd();                       // 藏着时换过字的源码框（别的标签里点了「改用对方的」）这时才量得出高度，不量下半截被裁掉
   // 编辑区的判据看的是 #doc，所以 id 跟着当前这一份走
@@ -6657,6 +6762,7 @@ function pathChipClick(e, chip, t){
   const seg=e.target.closest('[data-folder]');
   if(seg && (e.metaKey||e.ctrlKey)){
     const f=seg.dataset.folder||'';
+    if(showInHome(f)) return;
     navigate(makeEntry('folder',{folder:f, title:f?f.split('/').pop():TR('库根'), path:f?f+'/':'/'}),
              {newTab:true});
     return;
@@ -6834,6 +6940,7 @@ function docMoreMenu(e, t){
     if(id==='type') openType();
     else if(id==='copyurl') clipPath(t.path);
     else if(id==='folder'){
+      if(showInHome(dir)) return;
       navigate(makeEntry('folder',
         {folder:dir, title:dir?dir.split('/').pop():TR('库根'), path:dir?dir+'/':'/'}));
     }
@@ -7101,10 +7208,12 @@ function newPane(t){
     const fol=e.target.closest('[data-folder]');
     if(fol){
       const f=fol.dataset.folder||'';            // 空串＝库根，跟面包屑那条路一致
+      if(showInHome(f)) return;
       navigate(makeEntry('folder', {folder:f, title:f?f.split('/').pop():TR('库根'), path:f?f+'/':'/'}),
         {newTab:e.metaKey||e.ctrlKey});
     }
   });
+  box0.addEventListener('keydown', e=>homeKey(t, box0, e));
   // 卡片右键：开始页 / 文件夹页 / 已收藏页 / 搜索结果都走这一条
   box0.addEventListener('contextmenu', e=>{
     const row=e.target.closest('[data-open]'); if(!row) return;
@@ -7313,6 +7422,12 @@ async function openDoc(it, opt){
     if(old){ enterReader(); showTab(old.id); if(opt.jump && kind==='md') flashHit(old, opt.jump);
       if(opt.line!=null && kind==='md') flashTask(old, opt.line, opt.task, true);
       return; }
+  }
+  /* 停在开始页时从页面里打开（首页卡片、⌘K、新建随手记）：开始页留着，文件开在新标签。
+     同路径已开着的上面那段已经切过去了。壳那条（opt.shell）不走这里。 */
+  if(!opt.shell && !opt.newTab){
+    const at=active();
+    if(at && isStartTab(at)) opt=Object.assign({}, opt, {newTab:true});
   }
   if(!IS_HTTP) return;                       // 双击 HTML 直接开时读不了本地文件
   const entry=makeEntry(kind, {path:it.路径, title:it.标题||it.路径});
@@ -8316,7 +8431,7 @@ function wireRel(p, t){
     const b=e.target.closest('.rel-i'); if(!b) return;
     if(t.id!==curTab) showTab(t.id);
     const meta=e.metaKey||e.ctrlKey;
-    const openFolder=(f, nt)=>navigate(makeEntry('folder',
+    const openFolder=(f, nt)=>showInHome(f) || navigate(makeEntry('folder',
         {folder:f, title:f?f.split('/').pop():TR('库根'), path:f?f+'/':'/'}), {newTab:!!nt});
     if(b.dataset.rf!=null){
       const it=relByPath(b.dataset.rf);
@@ -11436,7 +11551,12 @@ function setTree(t){
   }
   TABS.forEach(t=>{
     const k=kindOfTab(t);
-    if(isPageKind(k)) paintPage(t);
+    if(!isPageKind(k)) return;
+    /* 已经画过的首页悄悄重画：滚动、选中、焦点都留着，不再放淡入；
+       选中的文件夹没了 homeFix 退到上级。头一次画（空库刚有了文件）照常淡入。 */
+    const p=paneOf(t);
+    const quiet = k==='start' && !!(p && p.querySelector('.hm-home'));
+    paintPage(t, quiet ? {quiet:true} : undefined);
   });
   /* 链接段按路径缓存（契约 §3.2）。可它会过期，而且不只是因为自己被改：
      A 加了个 [[B]] 存下，B 的**被链**就多了一条，B 自己的修改时间却纹丝不动。
@@ -11563,6 +11683,7 @@ function goHome(notes){
 function openNotesFolder(){
   // 跟 newNote() 用同一条解析：聚焦哪一本就开哪一本的随手记
   const f=noteDirOf(NB.multi ? (NB.cur||NB.default) : '');
+  if(showInHome(f)) return;
   navigate(makeEntry('folder', {folder:f, title:f.split('/').pop(), path:f+'/'}));
 }
 
@@ -12038,6 +12159,9 @@ function toggleBookmarks(){
       if(box) box.scrollTo({top:0, behavior:'smooth'});
       return;
     }
+    /* 已经有开始页标签就切回去（选中的文件夹原样留着），一个都没有才把当前标签换成开始页 */
+    const st=homeTabPick();
+    if(st){ enterReader(); showTab(st.id); return; }
     navigate(makeEntry('start', {title:TR('开始')}));
   };
   if(plus) plus.onclick=()=>{ newTab(); plus.blur(); };
@@ -12085,10 +12209,7 @@ const CK_ACTS=[
   {id:'home', title:K('回到开始页'), kbd:'',
    kw:['home','start','start page','开始','開始','首页','首頁'],
    go(){ navigate(makeEntry('start', {title:TR('开始')})); }},
-  /* 只有两本以上才出现：弹一列笔记本（含「全部」），选了就是笔记本条那一下。 */
-  {id:'nb', title:K('切换到笔记本…'), kbd:'', multi:true,
-   kw:['notebook','switch','vault','笔记本','筆記本','切换','切換'],
-   go(){ pickNotebook(null, {all:true}, n=>setCurNb(n)); }},
+  /* 「切换到笔记本…」随「当前笔记本」一起退了（首页文件夹下钻）：笔记本在首页左边那张卡上。 */
 ];
 /* seed 预填一段文字。opt.select 为真＝全选（AMN.search），否则光标停在末尾
    （开始页敲第一个字那条路：接着敲第二个字不能把第一个顶掉）。 */
@@ -12540,6 +12661,9 @@ async function openFreshNote(rel, 日){
 /* 笔记本条／⌘K 里选了一本。'' ＝「全部」。 */
 function setCurNb(name){
   const v=String(name||'');
+  /* 「当前笔记本」已经退了：只认清空（回到「全部」），给了本名一概不理。函数留着，
+     老调用方（笔记本条的代理）点到了也只是不动。 */
+  if(v) return;
   if(!NB.multi || ST.nb===v) return;
   ST.nb=v; saveST();
   syncHomeDot();
