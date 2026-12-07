@@ -6110,9 +6110,30 @@ function homeSortOpen(t, btn){
   document.body.appendChild(m);
   HM_SORTM.tab=t.id; HM_SORTM.el=m;
   btn.setAttribute('aria-expanded','true');
+  homeSortReveal(btn);                          // 按钮只露出一截时点的：先让它整颗进来，不然下面一摆就被「被裁掉就收」收走
   homeSortPlace();
   const on=m.querySelector('[aria-checked="true"]');
   if(on) on.focus({preventScroll:true});
+}
+/* 排序按钮看得见的上下范围：文件夹卡边框里面那块、开始页内容区 .pagebox（顶栏、横幅之下）、窗口，三者取交集。 */
+function homeSortView(b){
+  const side=b.closest('.hm-side'), box=b.closest('.pagebox');
+  let top=0, bot=innerHeight;
+  [side, box].forEach(e=>{
+    if(!e) return;
+    const r=e.getBoundingClientRect(), t=r.top+e.clientTop;
+    top=Math.max(top, t); bot=Math.min(bot, t+e.clientHeight);
+  });
+  return {top, bot, side, box};
+}
+/* 打开时把按钮整颗挪进看得见的范围：先滚文件夹卡，还不够（窄窗口按钮压在顶栏下）再把内容区挪一点，都只挪差的那几像素。 */
+function homeSortReveal(b){
+  for(const k of ['side','box']){
+    const v=homeSortView(b), r=b.getBoundingClientRect(), e=v[k];
+    if(!e) continue;
+    if(r.top<v.top) e.scrollTop-=Math.ceil(v.top-r.top);
+    else if(r.bottom>v.bot) e.scrollTop+=Math.ceil(r.bottom-v.bot);
+  }
 }
 /* 右边对齐按钮、落在按钮下面；下面放不下翻到上面，左右不出窗。按钮看不见了（标签藏了、换页了）就收起。 */
 function homeSortPlace(){
@@ -6120,11 +6141,10 @@ function homeSortPlace(){
   const b=homeSortBtn();
   if(!b || !b.offsetParent){ homeSortClose(false); return; }
   const r=b.getBoundingClientRect(), w=m.offsetWidth, h=m.offsetHeight;
-  /* 左卡自己滚了、整页滚了：按钮被文件夹卡裁掉一点或出了窗口，菜单不再跟着跑，收起；
-     焦点在菜单里就还给按钮（不滚） */
-  const side=b.closest('.hm-side'), sr=side ? side.getBoundingClientRect() : null;
-  const st=sr ? sr.top+side.clientTop : 0, sb=sr ? st+side.clientHeight : 0;   // 左卡裁切的是边框里面那块
-  if((sr && (r.top<st-0.5 || r.bottom>sb+0.5)) || r.top<0 || r.bottom>innerHeight){
+  /* 开着以后左卡自己滚了、整页滚了：按钮被文件夹卡或内容区上下沿（顶栏、横幅之下）裁掉一点，
+     菜单不再跟着跑，收起；焦点在菜单里就还给按钮（不滚） */
+  const v=homeSortView(b);
+  if(r.top<v.top-0.5 || r.bottom>v.bot+0.5){
     const had=m.contains(document.activeElement);
     homeSortClose(false);
     if(had) b.focus({preventScroll:true});
