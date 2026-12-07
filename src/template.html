@@ -1118,10 +1118,16 @@ button.hm-where.hm-wt{display:flex}
 .hm-dta .hm-tm{flex:none}
 .hm-dtl{flex:0 1 auto;min-width:0;height:28px;overflow:hidden;
   display:flex;flex-wrap:wrap;justify-content:flex-end;align-content:flex-start}
-.hm-ag{display:flex;flex:0 1 auto;min-width:1.4em;max-width:calc(100% - 8px);margin-right:8px;
+/* 卡片很窄时（5 列、卡宽 160）不留半个字母：名字露不出约一个字加省略号（1.6em）就整段折到 .hm-ag 的
+   第二行、被 .hm-dtl 裁掉，只剩「✦」；连「✦」（.hm-ag 的 min-width）都放不下，整枚折到 .hm-dtl 的第二行。
+   .hm-dtl::before 是行首那个零宽、一行高的格子：有它在，.hm-ag 就不是一行的第一格，放不下才折得走；
+   它得有 28px 高，不然第一行高度为 0，折下去的第二行还落在看得见的位置。 */
+.hm-dtl::before{content:"";flex:none;width:0;height:28px}
+.hm-ag{display:flex;flex:0 1 auto;min-width:1.1em;max-width:calc(100% - 8px);margin-right:8px;
+  height:28px;flex-wrap:wrap;justify-content:flex-end;align-content:flex-start;
   color:var(--accent);font-weight:500;pointer-events:auto;cursor:pointer}
 .hm-ag i{flex:none;font-style:normal;white-space:pre}
-.hm-agn{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.hm-agn{flex:1 1 1.6em;max-width:max-content;min-width:0;overflow:hidden;text-overflow:ellipsis}
 /* 按下去不缩（自查 D087）：全局 button:active{transform:scale(.98)} 一挂上，这颗按钮就成了
    自己 ::after 的包含块，铺满整卡的 ::after 缩回按钮本身那一小块；在空白处按下、抬起时
    落点已经不在按钮上，click 落到卡片 div，代理找不到 [data-open]。按下的反馈交给悬停那层底色。 */
@@ -5723,6 +5729,7 @@ function paintStart(t, box){
   const sideTop=side ? side.scrollTop : null;
   const fe=document.activeElement;
   const focusHp=(fe && box.contains(fe) && fe.closest('[data-hp]')) ? fe.closest('[data-hp]').dataset.hp : null;
+  const focusSort=!!(fe && box.contains(fe) && fe.classList.contains('hm-sortb'));   // 排序按钮没有 data-hp，单记
   homeFix(t);
   const vk=t.hv+'|'+t.hsel;
   if(t.hvk!=null && t.hvk!==vk) t.htop=true;
@@ -5749,6 +5756,7 @@ function paintStart(t, box){
     if(fel) fel.focus({preventScroll:true});
   }
   homeRove(box, fel);
+  if(focusSort){ const sb=box.querySelector('.hm-sortb'); if(sb) sb.focus({preventScroll:true}); }
   if(t.hflash){
     const el=box.querySelector(`.hm-tr[data-hp="${CSS.escape(t.hflash)}"]`);
     t.hflash='';
@@ -5802,6 +5810,18 @@ function homeFix(t){
     if(!open.has(par)){ p=par; break; }
   }
   if(p!==t.hsel){ t.hsel=p; t.hfilter='all'; }
+  homeReachSel(t);
+}
+/* 选中的文件夹被排到「再显示」后面了（换排序、按最近修改时别处改了文件、新建了排在前面的同级）：
+   把它各级上级的那一批放够到它，左边始终画着选中行（焦点也就有地方回）。 */
+function homeReachSel(t){
+  if(t.hv!=='folder' || !t.hsel || !t.hshown) return;
+  const segs=String(t.hsel).split('/');
+  for(let n=1;n<segs.length;n++){
+    const par=segs.slice(0,n).join('/'), pn=homeNode(par);
+    const at=pn ? homeKids(pn).findIndex(d=>d.name===segs[n]) : -1;
+    if(at>=Math.max(HM_BATCH, +t.hshown[par]||0)) t.hshown[par]=at+1;
+  }
 }
 /* 顶层文件夹用配置里起的别名（relDirLabel），更深的用原名，笔记本用本名。 */
 function homeLabel(path){
@@ -6100,8 +6120,18 @@ function homeSortPlace(){
   const b=homeSortBtn();
   if(!b || !b.offsetParent){ homeSortClose(false); return; }
   const r=b.getBoundingClientRect(), w=m.offsetWidth, h=m.offsetHeight;
+  /* 左卡自己滚了、整页滚了：按钮被文件夹卡裁掉一点或出了窗口，菜单不再跟着跑，收起；
+     焦点在菜单里就还给按钮（不滚） */
+  const side=b.closest('.hm-side'), sr=side ? side.getBoundingClientRect() : null;
+  const st=sr ? sr.top+side.clientTop : 0, sb=sr ? st+side.clientHeight : 0;   // 左卡裁切的是边框里面那块
+  if((sr && (r.top<st-0.5 || r.bottom>sb+0.5)) || r.top<0 || r.bottom>innerHeight){
+    const had=m.contains(document.activeElement);
+    homeSortClose(false);
+    if(had) b.focus({preventScroll:true});
+    return;
+  }
   const x=Math.max(8, Math.min(r.right-w, innerWidth-w-8));
-  let y=r.bottom+4;
+  let y=Math.max(8, r.bottom+4);
   if(y+h>innerHeight-8) y=Math.max(8, r.top-4-h);
   m.style.left=x+'px'; m.style.top=y+'px';
 }
@@ -6141,15 +6171,9 @@ function homeSortPick(v){
   if(how===homeSort()) return;
   ST.homeSort=how; saveST();
   TABS.forEach(x=>{
-    if(!isStartTab(x)) return;
+    if(!isStartTab(x) || x.hv!=='folder') return;   // 已收藏、库根、最近打开那几行的位置跟排序无关，不滚
     x.hseesel=true;
-    if(x.hv!=='folder' || !x.hsel || !x.hshown) return;
-    const segs=String(x.hsel).split('/');
-    for(let n=1;n<segs.length;n++){
-      const par=segs.slice(0,n).join('/'), pn=homeNode(par);
-      const at=pn ? homeKids(pn).findIndex(d=>d.name===segs[n]) : -1;
-      if(at>=Math.max(HM_BATCH, +x.hshown[par]||0)) x.hshown[par]=at+1;
-    }
+    homeReachSel(x);
   });
   repaintPages();
   const b=t && paneOf(t) && paneOf(t).querySelector('.hm-sortb');
@@ -6159,6 +6183,7 @@ function homeSortPick(v){
 }
 function homeSeeSel(t){
   t.hseesel=false;
+  if(t.hv!=='folder') return;
   const p=paneOf(t), side=p && p.querySelector('.hm-side'); if(!side) return;
   const el=side.querySelector('.hm-tr.on'); if(!el) return;
   const r=el.getBoundingClientRect(), sr=side.getBoundingClientRect();
@@ -6793,7 +6818,7 @@ function showTab(id){
   const prev=active();
   if(prev && prev.id!==id && prev.editing) flushSave(prev);   // 切文档强制落盘
   if(prev && prev.id!==id && isStartTab(prev)) homeKeepScroll(prev);
-  if(prev && prev.id!==id) homeSortClose(false);
+  if(HM_SORTM.tab && HM_SORTM.tab!==id) homeSortClose(false);   // 不看 prev：closeTab 进来时当前标签已经删了
   curTab=id;
   if(isStartTab(t)) HM_LAST=id;      // 云和 showInHome 回「上次待过的那个开始页」
   $$('#panes .pane').forEach(p=>p.classList.toggle('on', p.id==='pane-'+id));
@@ -6867,6 +6892,7 @@ async function closeTab(id, opt){
      不然横幅还绑着这个关掉的标签（O-12）。重试计时也收掉，别对着关掉的标签再发 */
   if(t.editing){ clearTimeout(t.autoT); t.autoT=null; clearTimeout(t.retryT); t.retryT=null; t.conflict=null; }
   if(!(opt && opt.forget)) rememberClosed(t);
+  if(HM_SORTM.tab===id) homeSortClose(false);  // 排序菜单开在这个标签上：先收，别留在 body 上
   const p=paneOf(t); if(p) p.remove();
   if(t.blobs) t.blobs.forEach(u=>{ try{ URL.revokeObjectURL(u); }catch(e){} });
   REL_OPEN.delete(t.id);                     // 关联面板的展开态跟着这个标签一起走
