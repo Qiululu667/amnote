@@ -1041,6 +1041,17 @@ kbd{
 .hm-lab button{margin-left:auto;width:20px;height:20px;border-radius:5px;display:grid;place-items:center;color:var(--t4)}
 .hm-lab button:hover{background:var(--hover);color:var(--t2)}
 .hm-lab button svg{width:14px;height:14px}
+.hm-lab .hm-sortb+button{margin-left:2px}   /* 排序那颗已经把「＋」推到最右，「＋」自己不再吃剩下的宽 */
+/* 文件夹排序的小菜单：挂在 body 下（不进 .hm-side，免得被它的 overflow 裁掉，也躲开 .pane 里带 transform 的祖先），
+   样子照右键菜单 #ctx 那一套 */
+.hm-menu{position:fixed;z-index:150;min-width:150px;padding:5px;
+  background:var(--card-face);border-radius:var(--r-md);box-shadow:var(--el-3);animation:arrive .14s ease-out}
+.hm-menu button{display:flex;align-items:center;gap:6px;width:100%;text-align:left;
+  padding:5px 10px 5px 6px;border-radius:7px;font-size:13px;color:var(--t1);white-space:nowrap}
+.hm-menu button:hover{background:var(--accent);color:var(--on-accent)}
+.hm-menu button:focus-visible{outline:none;background:var(--accent);color:var(--on-accent)}
+.hm-menu .hm-ck{width:14px;height:14px;flex:none;display:grid;place-items:center;visibility:hidden}
+.hm-menu [aria-checked="true"] .hm-ck{visibility:visible}
 /* 右边标题行：36 高，和左边「最近打开」同一条中线；下面 39 到卡片上沿 */
 .hm-main .home-greeting{height:36px;margin:0 0 39px;align-items:center}
 .hm-main .uchip{width:36px;height:36px}
@@ -1059,6 +1070,9 @@ kbd{
 .hm-vac{color:var(--t3);font-size:14px;line-height:20px;padding:6px 0;margin:0}
 /* 小卡片：图标和时间同一行（时间钉右上角），名字最多两行，底下一行灰字 */
 .hm-files{display:grid;grid-template-columns:repeat(auto-fill,minmax(184px,1fr));gap:12px}
+/* 「最近打开」那一屏固定两排五张（窗口 ≥1180），窄了两列；文件夹页、库根、已收藏还是上面那条 */
+.hm-files.hm-ten{grid-template-columns:repeat(2,minmax(0,1fr))}
+@media (min-width:1180px){.hm-files.hm-ten{grid-template-columns:repeat(5,minmax(0,1fr))}}
 .hm-card{position:relative;display:flex;flex-direction:column;align-items:flex-start;height:128px;padding:14px;border-radius:14px;
   background:rgba(var(--hm-ac),.055);min-width:0;
   transition:background-color .15s var(--ease-std),transform .15s var(--ease-std),box-shadow .15s var(--ease-std)}
@@ -1077,6 +1091,16 @@ kbd{
 .hm-ds{width:100%}
 button.hm-where{position:relative;z-index:1;border-radius:5px;padding:1px 4px;margin:auto -4px -1px}
 button.hm-where:hover{color:var(--accent-ink);background:var(--accent-soft)}
+/* 最近打开的路径（hm-wt）：上一级整段放得下就写，放不下整段不写（同 .hm-dt 丢「上次停在 · 」的手法）。
+   「… › 」（hm-wd）在外面；hm-wx 反向排、折行、只留一行高：DOM 里最后一段 hm-wl 在前，上一级 hm-wh 在后，
+   放不下时折到第二行被裁掉的是上一级；最后一段自己放不下才截成省略号。
+   折走的那段还算在按钮宽度里，按钮会比字宽，悬停底色跟着宽，接受。 */
+button.hm-where.hm-wt{display:flex}
+.hm-wd{flex:none;white-space:pre}
+.hm-wx{flex:0 1 auto;min-width:0;height:18px;overflow:hidden;
+  display:flex;flex-direction:row-reverse;flex-wrap:wrap;justify-content:flex-end;align-content:flex-start}
+.hm-wl{flex:none;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hm-wh{flex:none;white-space:pre}
 /* 时间贴右上角。「上次停在 · 」排在时间左边；一行放不下时它折到第二行、被裁掉，只剩时间
    （英文那句长、窄卡片上的日期长，都会遇到）。row-reverse：DOM 里时间在前，保证留下的是时间。 */
 .hm-dt{position:absolute;top:14px;right:14px;left:50px;height:28px;overflow:hidden;
@@ -2880,7 +2904,7 @@ const withKbd = (label, kbd, wide) => kbd ? label + (wide ? KBDSEP : ' ') + kbd 
    界面原来一个图标都没有，全靠文字。这里是一套 24×24、描边 1.6 的内联 SVG，
    跟 SF Symbols 同一种视觉语言（自己画的，不是苹果的路径数据）。
    用法：markup 里写 <i data-ic="inbox"></i>，paintIcons() 换成真 SVG。 */
-const ICONS = /*__ICONS__*/{"inbox":{"d":["M4,8 L4,17 A1.5,1.5 0 0 0 5.5,18.5 L18.5,18.5 A1.5,1.5 0 0 0 20,17 L20,8","M4,8 L9.5,8 L12,11.5 L14.5,8 L20,8"],"fill":false},"inbox-full":{"d":["M4,8 L4,17 A1.5,1.5 0 0 0 5.5,18.5 L18.5,18.5 A1.5,1.5 0 0 0 20,17 L20,8","M4,8 L9.5,8 L12,11.5 L14.5,8 L20,8","M7,4.5 L17,4.5 L17,8 L7,8 Z"],"fill":false},"checklist":{"d":["M2.2,7.03 L4.8,9.63 L9.48,3.91","M9,8.8 L20.5,8.8","M2.2,15.23 L4.8,17.83 L9.48,12.11","M9,17 L20.5,17"],"fill":false},"clock":{"d":["M3.5,12 A8.5,8.5 0 1,0 20.5,12 A8.5,8.5 0 1,0 3.5,12","M12,12 L12,7","M12,12 L15.8,13.6"],"fill":false},"docs":{"d":["M8,3 L19,3 L19,14 L8,14 Z","M5,8 L14,8 L17,11 L17,21 L5,21 Z","M14,8 L14,11 L17,11"],"fill":false},"gear":{"d":["M12,2.8 L14.45,6.09 L18.51,5.49 L17.91,9.55 L21.2,12 L17.91,14.45 L18.51,18.51 L14.45,17.91 L12,21.2 L9.55,17.91 L5.49,18.51 L6.09,14.45 L2.8,12 L6.09,9.55 L5.49,5.49 L9.55,6.09 Z","M8.9,12 A3.1,3.1 0 1,0 15.1,12 A3.1,3.1 0 1,0 8.9,12"],"fill":false},"tag":{"d":["M3,12 L9,4.5 L20,4.5 L20,19.5 L9,19.5 Z","M6.6,12 A1.4,1.4 0 1,0 9.4,12 A1.4,1.4 0 1,0 6.6,12"],"fill":false},"folder":{"d":["M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10H3Z"],"fill":false},"doc-text":{"d":["M6,3 L15,3 L18,6 L18,21 L6,21 Z","M15,3 L15,6 L18,6","M8.5,10 L15.5,10","M8.5,13.5 L15.5,13.5","M8.5,17 L13,17"],"fill":false},"globe":{"d":["M3.5,12 A8.5,8.5 0 1,0 20.5,12 A8.5,8.5 0 1,0 3.5,12","M3.5,12 L20.5,12","M12,3.5 L12,20.5","M12,3.5 A4.2,8.5 0 0,0 12,20.5","M12,3.5 A4.2,8.5 0 0,1 12,20.5"],"fill":false},"doc-rich":{"d":["M6,3 L15,3 L18,6 L18,21 L6,21 Z","M15,3 L15,6 L18,6","M8,9 L16,9 L16,13 L8,13 Z","M8,15.5 L16,15.5","M8,18 L13,18"],"fill":false},"table":{"d":["M3,5 L21,5 L21,19 L3,19 Z","M3,10 L21,10","M3,14.5 L21,14.5","M9,5 L9,19","M15,5 L15,19"],"fill":false},"pencil":{"d":["M4,21 L16.59,5.59 L19.41,8.41 Z","M14.07,8.67 L16.33,10.93"],"fill":false},"text-size":{"d":["M3,18 L7,4 L11,18","M4.43,13 L9.57,13","M14,18 L17,9 L20,18","M15.2,14.4 L18.8,14.4"],"fill":false},"search":{"d":["M4,10.5 A6.5,6.5 0 1,0 17,10.5 A6.5,6.5 0 1,0 4,10.5","M15.1,15.1 L21,21"],"fill":false},"refresh":{"d":["M16.3,5.86 A7.5,7.5 0 1,1 7.7,5.86","M5.79,9.6 L7.7,5.86 L3.53,6.37"],"fill":false},"new-note":{"d":["M11,15 L3,15 L3,3 L15,3 L15,10","M9.5,16.5 L16.87,6.87 L19.13,9.13 Z"],"fill":false},"sidebar":{"d":["M5,5 L19,5 A2.4,2.4 0 0 1 21.4,7.4 L21.4,16.6 A2.4,2.4 0 0 1 19,19 L5,19 A2.4,2.4 0 0 1 2.6,16.6 L2.6,7.4 A2.4,2.4 0 0 1 5,5","M9,5 L9,19"],"fill":false},"share":{"d":["M7.6 14.6H5.2a1.5 1.5 0 0 0-1.5 1.5v3.1a1.5 1.5 0 0 0 1.5 1.5h13.6a1.5 1.5 0 0 0 1.5-1.5v-3.1a1.5 1.5 0 0 0-1.5-1.5H16.4","M12 11.6V3.2","M7.1 7.5 12 2.9l4.8 4.6"],"fill":false},"chevron-left":{"d":["M14.5,5 L8,12 L14.5,19"],"fill":false},"chevron-right":{"d":["M9.5,5 L16,12 L9.5,19"],"fill":false},"chevron-down":{"d":["M5,9.5 L12,16 L19,9.5"],"fill":false},"chevron-up":{"d":["M5,14.5 L12,8 L19,14.5"],"fill":false},"close":{"d":["M5.5,5.5 L18.5,18.5","M18.5,5.5 L5.5,18.5"],"fill":false},"check":{"d":["M5,12.5 L10,17.5 L19,6.5"],"fill":false},"list":{"d":["M4,6.5 L20,6.5","M4,12 L20,12","M4,17.5 L20,17.5"],"fill":false},"info":{"d":["M3.5,12 A8.5,8.5 0 1,0 20.5,12 A8.5,8.5 0 1,0 3.5,12","M12,10.5 L12,16.5","M12,7.2 L12,7.32"],"fill":false},"newwin":{"d":["M11 3.4h8.2a1.5 1.5 0 0 1 1.5 1.5V12a1.5 1.5 0 0 1-1.5 1.5H11a1.5 1.5 0 0 1-1.5-1.5V4.9a1.5 1.5 0 0 1 1.5-1.5Z","M9.5 6.3h11.2","M3.4 9h10.2a1.6 1.6 0 0 1 1.6 1.6v8.2a1.6 1.6 0 0 1-1.6 1.6H3.4a1.6 1.6 0 0 1-1.6-1.6v-8.2A1.6 1.6 0 0 1 3.4 9Z","M1.8 12.4h13.4"],"fill":false},"copy":{"d":["M9,9 L20,9 L20,20 L9,20 Z","M15,9 L15,6 A1.5,1.5 0 0 0 13.5,4.5 L5.5,4.5 A1.5,1.5 0 0 0 4,6 L4,14 A1.5,1.5 0 0 0 5.5,15.5 L9,15.5"],"fill":false},"plus":{"d":["M12 5v14","M5 12h14"],"fill":false},"left":{"d":["M14 5l-7 7 7 7"],"fill":false},"right":{"d":["M10 5l7 7-7 7"],"fill":false},"home":{"d":["M3 10l9-7 9 7","M5 9v11h14V9","M9 20v-7h6v7"],"fill":false},"star":{"d":["M12 3l2.7 5.8 6.3.9-4.5 4.4 1.1 6.3L12 17.4l-5.6 3 1.1-6.3L3 9.7l6.3-.9Z"],"fill":false},"sliders":{"d":["M4 6h7","M15 6h5","M4 12h2","M10 12h10","M4 18h9","M17 18h3","M11 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0","M6 12a2 2 0 1 0 4 0 2 2 0 1 0-4 0","M13 18a2 2 0 1 0 4 0 2 2 0 1 0-4 0"],"fill":false},"doc":{"d":["M6 3h8l4 4v14H6Z","M14 3v5h4","M9 12h6","M9 16h5"],"fill":false},"leaf":{"d":["M20 4C5 1 1 11 7 17c7 5 14-1 13-13Z","M7 17l9-9","M7 17l-3 3"],"fill":false},"arrow":{"d":["M4 12h15","M14 7l5 5-5 5"],"fill":false},"focus":{"d":["M3.2 6.4h5.2C10.2 6.4 11.3 7.4 12 8.8c.7-1.4 1.8-2.4 3.6-2.4h5.2v10.2h-4.8c-1.7 0-2.9.8-3.8 2.1-1-1.3-2.2-2.1-3.8-2.1H3.2Z","M12 8.8v10"],"fill":false},"source":{"d":["M8 7L3 12L8 17","M16 7L21 12L16 17","M14 4L10 20"],"fill":false},"edit":{"d":["M15 4l5 5","M4 20l4-1L20 7a2 2 0 0 0-4-4L4 15Z"],"fill":false},"more":{"d":["M4.5,12 A1.3,1.3 0 1,0 7.1,12 A1.3,1.3 0 1,0 4.5,12","M10.7,12 A1.3,1.3 0 1,0 13.3,12 A1.3,1.3 0 1,0 10.7,12","M16.9,12 A1.3,1.3 0 1,0 19.5,12 A1.3,1.3 0 1,0 16.9,12"],"fill":false},"undo":{"d":["M5 5v6h6","M5 11a8 8 0 1 1 2 8"],"fill":false},"redo":{"d":["M19 5v6h-6","M19 11a8 8 0 1 0-2 8"],"fill":false},"quote":{"d":["M5 7h5v6H5m0-6v7c0 3 2 4 4 4","M14 7h5v6h-5m0-6v7c0 3 2 4 4 4"],"fill":false},"link":{"d":["M10 13l4-4","M8 15l-2 2a3 3 0 0 1-4-4l5-5a3 3 0 0 1 4 0","M13 16a3 3 0 0 0 4 0l5-5a3 3 0 0 0-4-4l-2 2"],"fill":false},"user":{"d":["M8.6,8.2 A3.4,3.4 0 1,0 15.4,8.2 A3.4,3.4 0 1,0 8.6,8.2","M4.6,19.8 C5.3,16.1 8.3,13.9 12,13.9 C15.7,13.9 18.7,16.1 19.4,19.8"],"fill":false},"sparkle":{"d":["M10.5,3 C10.5,7.6 11.9,9.4 16.5,10.5 C11.9,11.6 10.5,13.4 10.5,18 C10.5,13.4 9.1,11.6 4.5,10.5 C9.1,9.4 10.5,7.6 10.5,3 Z","M17.6,14.5 C17.6,16.6 18.1,17.2 20.1,17.5 C18.1,17.8 17.6,18.4 17.6,20.5 C17.6,18.4 17.1,17.8 15.1,17.5 C17.1,17.2 17.6,16.6 17.6,14.5 Z"],"fill":false}}/*__ICONS__*/;
+const ICONS = /*__ICONS__*/{"inbox":{"d":["M4,8 L4,17 A1.5,1.5 0 0 0 5.5,18.5 L18.5,18.5 A1.5,1.5 0 0 0 20,17 L20,8","M4,8 L9.5,8 L12,11.5 L14.5,8 L20,8"],"fill":false},"inbox-full":{"d":["M4,8 L4,17 A1.5,1.5 0 0 0 5.5,18.5 L18.5,18.5 A1.5,1.5 0 0 0 20,17 L20,8","M4,8 L9.5,8 L12,11.5 L14.5,8 L20,8","M7,4.5 L17,4.5 L17,8 L7,8 Z"],"fill":false},"checklist":{"d":["M2.2,7.03 L4.8,9.63 L9.48,3.91","M9,8.8 L20.5,8.8","M2.2,15.23 L4.8,17.83 L9.48,12.11","M9,17 L20.5,17"],"fill":false},"clock":{"d":["M3.5,12 A8.5,8.5 0 1,0 20.5,12 A8.5,8.5 0 1,0 3.5,12","M12,12 L12,7","M12,12 L15.8,13.6"],"fill":false},"docs":{"d":["M8,3 L19,3 L19,14 L8,14 Z","M5,8 L14,8 L17,11 L17,21 L5,21 Z","M14,8 L14,11 L17,11"],"fill":false},"gear":{"d":["M12,2.8 L14.45,6.09 L18.51,5.49 L17.91,9.55 L21.2,12 L17.91,14.45 L18.51,18.51 L14.45,17.91 L12,21.2 L9.55,17.91 L5.49,18.51 L6.09,14.45 L2.8,12 L6.09,9.55 L5.49,5.49 L9.55,6.09 Z","M8.9,12 A3.1,3.1 0 1,0 15.1,12 A3.1,3.1 0 1,0 8.9,12"],"fill":false},"tag":{"d":["M3,12 L9,4.5 L20,4.5 L20,19.5 L9,19.5 Z","M6.6,12 A1.4,1.4 0 1,0 9.4,12 A1.4,1.4 0 1,0 6.6,12"],"fill":false},"folder":{"d":["M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10H3Z"],"fill":false},"doc-text":{"d":["M6,3 L15,3 L18,6 L18,21 L6,21 Z","M15,3 L15,6 L18,6","M8.5,10 L15.5,10","M8.5,13.5 L15.5,13.5","M8.5,17 L13,17"],"fill":false},"globe":{"d":["M3.5,12 A8.5,8.5 0 1,0 20.5,12 A8.5,8.5 0 1,0 3.5,12","M3.5,12 L20.5,12","M12,3.5 L12,20.5","M12,3.5 A4.2,8.5 0 0,0 12,20.5","M12,3.5 A4.2,8.5 0 0,1 12,20.5"],"fill":false},"doc-rich":{"d":["M6,3 L15,3 L18,6 L18,21 L6,21 Z","M15,3 L15,6 L18,6","M8,9 L16,9 L16,13 L8,13 Z","M8,15.5 L16,15.5","M8,18 L13,18"],"fill":false},"table":{"d":["M3,5 L21,5 L21,19 L3,19 Z","M3,10 L21,10","M3,14.5 L21,14.5","M9,5 L9,19","M15,5 L15,19"],"fill":false},"pencil":{"d":["M4,21 L16.59,5.59 L19.41,8.41 Z","M14.07,8.67 L16.33,10.93"],"fill":false},"text-size":{"d":["M3,18 L7,4 L11,18","M4.43,13 L9.57,13","M14,18 L17,9 L20,18","M15.2,14.4 L18.8,14.4"],"fill":false},"search":{"d":["M4,10.5 A6.5,6.5 0 1,0 17,10.5 A6.5,6.5 0 1,0 4,10.5","M15.1,15.1 L21,21"],"fill":false},"refresh":{"d":["M16.3,5.86 A7.5,7.5 0 1,1 7.7,5.86","M5.79,9.6 L7.7,5.86 L3.53,6.37"],"fill":false},"new-note":{"d":["M11,15 L3,15 L3,3 L15,3 L15,10","M9.5,16.5 L16.87,6.87 L19.13,9.13 Z"],"fill":false},"sidebar":{"d":["M5,5 L19,5 A2.4,2.4 0 0 1 21.4,7.4 L21.4,16.6 A2.4,2.4 0 0 1 19,19 L5,19 A2.4,2.4 0 0 1 2.6,16.6 L2.6,7.4 A2.4,2.4 0 0 1 5,5","M9,5 L9,19"],"fill":false},"share":{"d":["M7.6 14.6H5.2a1.5 1.5 0 0 0-1.5 1.5v3.1a1.5 1.5 0 0 0 1.5 1.5h13.6a1.5 1.5 0 0 0 1.5-1.5v-3.1a1.5 1.5 0 0 0-1.5-1.5H16.4","M12 11.6V3.2","M7.1 7.5 12 2.9l4.8 4.6"],"fill":false},"chevron-left":{"d":["M14.5,5 L8,12 L14.5,19"],"fill":false},"chevron-right":{"d":["M9.5,5 L16,12 L9.5,19"],"fill":false},"chevron-down":{"d":["M5,9.5 L12,16 L19,9.5"],"fill":false},"chevron-up":{"d":["M5,14.5 L12,8 L19,14.5"],"fill":false},"close":{"d":["M5.5,5.5 L18.5,18.5","M18.5,5.5 L5.5,18.5"],"fill":false},"check":{"d":["M5,12.5 L10,17.5 L19,6.5"],"fill":false},"sort":{"d":["M4.5,6.75 L19.5,6.75","M4.5,12 L15,12","M4.5,17.25 L10.5,17.25"],"fill":false},"list":{"d":["M4,6.5 L20,6.5","M4,12 L20,12","M4,17.5 L20,17.5"],"fill":false},"info":{"d":["M3.5,12 A8.5,8.5 0 1,0 20.5,12 A8.5,8.5 0 1,0 3.5,12","M12,10.5 L12,16.5","M12,7.2 L12,7.32"],"fill":false},"newwin":{"d":["M11 3.4h8.2a1.5 1.5 0 0 1 1.5 1.5V12a1.5 1.5 0 0 1-1.5 1.5H11a1.5 1.5 0 0 1-1.5-1.5V4.9a1.5 1.5 0 0 1 1.5-1.5Z","M9.5 6.3h11.2","M3.4 9h10.2a1.6 1.6 0 0 1 1.6 1.6v8.2a1.6 1.6 0 0 1-1.6 1.6H3.4a1.6 1.6 0 0 1-1.6-1.6v-8.2A1.6 1.6 0 0 1 3.4 9Z","M1.8 12.4h13.4"],"fill":false},"copy":{"d":["M9,9 L20,9 L20,20 L9,20 Z","M15,9 L15,6 A1.5,1.5 0 0 0 13.5,4.5 L5.5,4.5 A1.5,1.5 0 0 0 4,6 L4,14 A1.5,1.5 0 0 0 5.5,15.5 L9,15.5"],"fill":false},"plus":{"d":["M12 5v14","M5 12h14"],"fill":false},"left":{"d":["M14 5l-7 7 7 7"],"fill":false},"right":{"d":["M10 5l7 7-7 7"],"fill":false},"home":{"d":["M3 10l9-7 9 7","M5 9v11h14V9","M9 20v-7h6v7"],"fill":false},"star":{"d":["M12 3l2.7 5.8 6.3.9-4.5 4.4 1.1 6.3L12 17.4l-5.6 3 1.1-6.3L3 9.7l6.3-.9Z"],"fill":false},"sliders":{"d":["M4 6h7","M15 6h5","M4 12h2","M10 12h10","M4 18h9","M17 18h3","M11 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0","M6 12a2 2 0 1 0 4 0 2 2 0 1 0-4 0","M13 18a2 2 0 1 0 4 0 2 2 0 1 0-4 0"],"fill":false},"doc":{"d":["M6 3h8l4 4v14H6Z","M14 3v5h4","M9 12h6","M9 16h5"],"fill":false},"leaf":{"d":["M20 4C5 1 1 11 7 17c7 5 14-1 13-13Z","M7 17l9-9","M7 17l-3 3"],"fill":false},"arrow":{"d":["M4 12h15","M14 7l5 5-5 5"],"fill":false},"focus":{"d":["M3.2 6.4h5.2C10.2 6.4 11.3 7.4 12 8.8c.7-1.4 1.8-2.4 3.6-2.4h5.2v10.2h-4.8c-1.7 0-2.9.8-3.8 2.1-1-1.3-2.2-2.1-3.8-2.1H3.2Z","M12 8.8v10"],"fill":false},"source":{"d":["M8 7L3 12L8 17","M16 7L21 12L16 17","M14 4L10 20"],"fill":false},"edit":{"d":["M15 4l5 5","M4 20l4-1L20 7a2 2 0 0 0-4-4L4 15Z"],"fill":false},"more":{"d":["M4.5,12 A1.3,1.3 0 1,0 7.1,12 A1.3,1.3 0 1,0 4.5,12","M10.7,12 A1.3,1.3 0 1,0 13.3,12 A1.3,1.3 0 1,0 10.7,12","M16.9,12 A1.3,1.3 0 1,0 19.5,12 A1.3,1.3 0 1,0 16.9,12"],"fill":false},"undo":{"d":["M5 5v6h6","M5 11a8 8 0 1 1 2 8"],"fill":false},"redo":{"d":["M19 5v6h-6","M19 11a8 8 0 1 0-2 8"],"fill":false},"quote":{"d":["M5 7h5v6H5m0-6v7c0 3 2 4 4 4","M14 7h5v6h-5m0-6v7c0 3 2 4 4 4"],"fill":false},"link":{"d":["M10 13l4-4","M8 15l-2 2a3 3 0 0 1-4-4l5-5a3 3 0 0 1 4 0","M13 16a3 3 0 0 0 4 0l5-5a3 3 0 0 0-4-4l-2 2"],"fill":false},"user":{"d":["M8.6,8.2 A3.4,3.4 0 1,0 15.4,8.2 A3.4,3.4 0 1,0 8.6,8.2","M4.6,19.8 C5.3,16.1 8.3,13.9 12,13.9 C15.7,13.9 18.7,16.1 19.4,19.8"],"fill":false},"sparkle":{"d":["M10.5,3 C10.5,7.6 11.9,9.4 16.5,10.5 C11.9,11.6 10.5,13.4 10.5,18 C10.5,13.4 9.1,11.6 4.5,10.5 C9.1,9.4 10.5,7.6 10.5,3 Z","M17.6,14.5 C17.6,16.6 18.1,17.2 20.1,17.5 C18.1,17.8 17.6,18.4 17.6,20.5 C17.6,18.4 17.1,17.8 15.1,17.5 C17.1,17.2 17.6,16.6 17.6,14.5 Z"],"fill":false}}/*__ICONS__*/;
 const ICON_FALLBACK={d:['M4 6h16','M4 12h16','M4 18h10'],fill:false};
 function icon(name, size){
   const s=ICONS[name]||ICON_FALLBACK, px=size||16;
@@ -3071,8 +3095,9 @@ const DEF_ST={sbw:224, side:true, toc:true, bookmarks:false, recents:[],
   nb:'',                /* 5.7 当前笔记本的名字。'' ＝「全部」，单库时恒为 '' */
   nbMark:'',            /* 5.7 存储里那些路径的形态：'' ＝无前缀，'multi' ＝带笔记本名前缀 */
   rel:false,            /* 5.8 阅读页左列画的是关联面板还是大纲。默认关着，永不自动弹 */
-  homeOpen:[]};         /* 开始页左边文件夹卡里展开着的文件夹（前缀路径）。全体开始页标签共用，封顶 300 条；
+  homeOpen:[],          /* 开始页左边文件夹卡里展开着的文件夹（前缀路径）。全体开始页标签共用，封顶 300 条；
                            选中的是哪一个不落盘，只记在标签对象上（t.hsel） */
+  homeSort:'name'};     /* 文件夹卡里子文件夹的次序：name ＝按名称，recent ＝按最近修改。全体开始页标签共用 */
 /* 整个键不存在＝这台机器第一次打开门户。只认「没有 tp-state」这一种情况：
    老用户哪怕把每个值都改回默认，键也还在，提示卡不会突然冒出来。 */
 const FRESH_PROFILE = (()=>{ try{ return localStorage.getItem('tp-state')===null }catch(e){ return false } })();
@@ -5047,6 +5072,7 @@ async function goHist(dir){
 async function loadEntry(t){
   if(!t) return;
   closeType();
+  if(HM_SORTM.tab===t.id) homeSortClose(false);
   const e=ensureStack(t);
   applyEntry(t, e);
   setPaneMode(t);
@@ -5145,6 +5171,7 @@ function paintPage(t, opt){
   if(quiet) box.scrollTop = t.htop ? 0 : y;
   else pageEnter(box);
   t.htop=false;
+  if(HM_SORTM.tab===t.id) homeSortPlace();     // 开着排序菜单时被重画：按钮换了新节点，菜单重新对齐（不是开始页了就收）
 }
 /* 收藏或筛选变了就地重画：滚动位置留住，也不再放一遍淡入。 */
 function repaintPages(){
@@ -5193,9 +5220,17 @@ function homeTrees(){
   HM_TREES={src:items, len:items.length, map};
   return map;
 }
-/* 节点的子文件夹，按 relCmp 排好，排一次记在节点上。 */
+/* 节点的子文件夹，按当前排序（homeSort）排好，排一次记在节点上；换了排序方式就重排。
+   按最近修改：m 大的在前，一样大按 relCmp。 */
+function homeSort(){ return ST.homeSort==='recent' ? 'recent' : 'name'; }
 function homeKids(node){
-  if(!node._kids) node._kids=[...node.dirs.values()].sort((a,b)=>relCmp(a.name,b.name));
+  const how=homeSort();
+  if(!node._kids || node._ksort!==how){
+    node._kids=[...node.dirs.values()].sort(how==='recent'
+      ? (a,b)=>((b.m||0)-(a.m||0)) || relCmp(a.name,b.name)
+      : (a,b)=>relCmp(a.name,b.name));
+    node._ksort=how;
+  }
   return node._kids;
 }
 /* 前缀路径 → 树上的节点。多本时第一段是笔记本名（那一本的根），单库直接从根往下走。
@@ -5836,6 +5871,8 @@ function homeSideHtml(t){
   return `<button type="button" class="hm-tr hm-rec${rec?' on':''}" data-hp="/recent" data-hrecent="1" tabindex="-1" aria-current="${rec?'page':'false'}">`
       + `${icon('clock',16)}<span class="hm-nm">${esc(TR('最近打开'))}</span></button>`
     + `<div class="hm-lab"><span>${esc(NB.multi ? TR('笔记本##标题') : TR('文件夹##标题'))}</span>`
+    + `<button type="button" class="hm-sortb" data-act="hsort" aria-haspopup="menu" aria-expanded="${HM_SORTM.tab===t.id}"`
+    + ` aria-label="${esc(TR('文件夹排序'))}" title="${esc(TR('文件夹排序'))}">${icon('sort',14)}</button>`
     + `<button type="button" data-act="addnb" aria-label="${esc(TR('添加笔记本'))}" title="${esc(TR('添加笔记本'))}">${icon('plus',14)}</button></div>`
     + `<div class="hm-tree" role="tree" aria-label="${esc(TR('文件夹'))}">${rows}</div>`;
 }
@@ -5861,7 +5898,16 @@ function homeCardHtml(i, mode, first){
   const at=rel.lastIndexOf('/');
   const dir=at<0 ? '' : rel.slice(0, at);
   let where;
-  if(dir) where=`<button type="button" class="hm-where" data-hgoto="${esc(dir)}" title="${esc(TR('在左边翻到这个文件夹'))}">${esc(homeTrail(dir))}</button>`;
+  if(dir){
+    /* 只留尾巴：「… › 上一级 › 所在文件夹」，上一级整段放不下就整段不写（见 .hm-wx）；完整路径放 title 和读屏名里 */
+    const full=homeTrail(dir), ds=dir.split('/');
+    const up = ds.length>=2 ? homeLabel(ds.slice(0,-1).join('/'))+' › ' : '';
+    where=`<button type="button" class="hm-where hm-wt" data-hgoto="${esc(dir)}" title="${esc(full)}"`
+      + ` aria-label="${esc(TR('在左边翻到这个文件夹')+' · '+full)}">`
+      + (ds.length>2 ? `<span class="hm-wd">… › </span>` : '')
+      + `<span class="hm-wx"><span class="hm-wl">${esc(homeLabel(dir))}</span>`
+      + (up ? `<span class="hm-wh">${esc(up)}</span>` : '') + `</span></button>`;
+  }
   else if(homeRootFiles().length) where=`<button type="button" class="hm-where" data-hgoto="/root" title="${esc(TR('在左边翻到这个文件夹'))}">${esc(TR('库根'))}</button>`;
   else where=`<span class="hm-where">${esc(TR('库根'))}</span>`;
   const when=esc(fmtWhen(openedAt(rel) || i.修改时间));
@@ -5890,7 +5936,7 @@ function homeRecentHtml(t){
   return `<div class="hm-in">`
     + greetingHtml('','', greetOn()?greetTitle():TR('今天，想记下什么？'), '', {scan:true, avatar:true})
     + tipsCardHtml()
-    + `<div class="hm-files" role="list">${cards}</div>`
+    + `<div class="hm-files hm-ten" role="list">${cards}</div>`
     + `<p class="hm-below">${list.length>=10
         ? TR('不在这十篇里？按 {kbd} 搜一搜。',{kbd:'<kbd>⌘ K</kbd>'})
         : TR('想找以前写过的内容？按 {kbd} 搜一搜。',{kbd:'<kbd>⌘ K</kbd>'})}</p></div>`;
@@ -6019,6 +6065,104 @@ function homeClick(t, e){
   if(q('[data-hrecent]')){ t.hv='recent'; t.hsel=''; paintPage(t, {quiet:true}); return true; }
   if((el=q('[data-hfilter]'))){ t.hfilter=el.dataset.hfilter; paintPage(t, {quiet:true}); return true; }
   return false;
+}
+/* ── 文件夹排序的小菜单 ──
+   挂在 body 下、position:fixed，跟着那颗排序按钮摆。HM_SORTM.tab＝哪个开始页标签开的（'' ＝没开）。
+   收起：点菜单外面、Esc（壳里 Esc 进不了网页，走 AMN.escape）、焦点出了菜单、切标签、这个标签换页（loadEntry）。 */
+var HM_SORTM={tab:'', el:null};   // var：同 HM_LAST，showTab、paintPage 在前面也可能先用到
+function homeSortBtn(){
+  const t=TABS.find(x=>x.id===HM_SORTM.tab), p=t && paneOf(t);
+  return p ? p.querySelector('.hm-sortb') : null;
+}
+function homeSortOpen(t, btn){
+  homeSortClose(false);
+  const m=document.createElement('div'), cur=homeSort();
+  m.className='hm-menu'; m.setAttribute('role','menu'); m.setAttribute('aria-label', TR('文件夹排序'));
+  m.innerHTML=[['name',TR('按名称')],['recent',TR('按最近修改')]].map(([v,l])=>
+    `<button type="button" role="menuitemradio" tabindex="-1" aria-checked="${cur===v}" data-hsortv="${v}">`
+    + `<span class="hm-ck" aria-hidden="true">${icon('check',14)}</span><span>${esc(l)}</span></button>`).join('');
+  m.addEventListener('click', e=>{ const b=e.target.closest('[data-hsortv]'); if(b) homeSortPick(b.dataset.hsortv); });
+  m.addEventListener('keydown', homeSortKey);
+  m.addEventListener('focusout', e=>{
+    const to=e.relatedTarget;
+    if(HM_SORTM.el===m && to && !m.contains(to) && to!==homeSortBtn()) homeSortClose(false);
+  });
+  document.body.appendChild(m);
+  HM_SORTM.tab=t.id; HM_SORTM.el=m;
+  btn.setAttribute('aria-expanded','true');
+  homeSortPlace();
+  const on=m.querySelector('[aria-checked="true"]');
+  if(on) on.focus({preventScroll:true});
+}
+/* 右边对齐按钮、落在按钮下面；下面放不下翻到上面，左右不出窗。按钮看不见了（标签藏了、换页了）就收起。 */
+function homeSortPlace(){
+  const m=HM_SORTM.el; if(!m) return;
+  const b=homeSortBtn();
+  if(!b || !b.offsetParent){ homeSortClose(false); return; }
+  const r=b.getBoundingClientRect(), w=m.offsetWidth, h=m.offsetHeight;
+  const x=Math.max(8, Math.min(r.right-w, innerWidth-w-8));
+  let y=r.bottom+4;
+  if(y+h>innerHeight-8) y=Math.max(8, r.top-4-h);
+  m.style.left=x+'px'; m.style.top=y+'px';
+}
+/* 收起了回 true（AMN.escape 靠它判断这一下 Esc 有没有被吃掉）。 */
+function homeSortClose(focusBtn){
+  const m=HM_SORTM.el; if(!m) return false;
+  const b=homeSortBtn();
+  HM_SORTM.el=null; HM_SORTM.tab='';
+  m.remove();
+  if(b){ b.setAttribute('aria-expanded','false'); if(focusBtn) b.focus(); }
+  return true;
+}
+function homeSortKey(e){
+  const m=HM_SORTM.el; if(!m) return;
+  const its=[...m.querySelectorAll('[data-hsortv]')], at=its.indexOf(document.activeElement), k=e.key;
+  if(k==='ArrowDown' || k==='ArrowUp' || k==='Home' || k==='End'){
+    e.preventDefault(); e.stopPropagation();
+    const n = k==='Home' ? 0 : k==='End' ? its.length-1
+      : at<0 ? 0 : (at+(k==='ArrowDown'?1:its.length-1))%its.length;
+    its[n].focus(); return;
+  }
+  if(k==='Enter' || k===' '){
+    e.preventDefault(); e.stopPropagation();
+    if(at>=0) homeSortPick(its[at].dataset.hsortv);
+    return;
+  }
+  if(k==='Tab'){ e.preventDefault(); homeSortClose(true); }
+  // Esc 不在这里管：冒到 window 那条交给 AMN.escape，壳里也是它
+}
+/* 换排序：所有开始页标签一起按新次序重画（藏着的切回来就是新的）。展开、选中、右边、
+   「再显示」都不动；只是选中的那行要是被挪到「再显示」后面，把那一批放够到它，
+   被挪出文件夹卡可视范围就滚到看得见（藏着的标签切回来时再滚）。 */
+function homeSortPick(v){
+  const how = v==='recent' ? 'recent' : 'name';
+  const t=TABS.find(x=>x.id===HM_SORTM.tab);
+  homeSortClose(true);
+  if(how===homeSort()) return;
+  ST.homeSort=how; saveST();
+  TABS.forEach(x=>{
+    if(!isStartTab(x)) return;
+    x.hseesel=true;
+    if(x.hv!=='folder' || !x.hsel || !x.hshown) return;
+    const segs=String(x.hsel).split('/');
+    for(let n=1;n<segs.length;n++){
+      const par=segs.slice(0,n).join('/'), pn=homeNode(par);
+      const at=pn ? homeKids(pn).findIndex(d=>d.name===segs[n]) : -1;
+      if(at>=Math.max(HM_BATCH, +x.hshown[par]||0)) x.hshown[par]=at+1;
+    }
+  });
+  repaintPages();
+  const b=t && paneOf(t) && paneOf(t).querySelector('.hm-sortb');
+  if(b) b.focus();
+  const a=active();
+  if(a && isStartTab(a)) homeSeeSel(a);
+}
+function homeSeeSel(t){
+  t.hseesel=false;
+  const p=paneOf(t), side=p && p.querySelector('.hm-side'); if(!side) return;
+  const el=side.querySelector('.hm-tr.on'); if(!el) return;
+  const r=el.getBoundingClientRect(), sr=side.getBoundingClientRect();
+  if(r.top<sr.top || r.bottom>sr.bottom) side.scrollTop+=r.top-sr.top-(sr.height-r.height)/2;
 }
 /* 选中并展开（有子文件夹的话）。 */
 function homeSelect(t, k){
@@ -6649,12 +6793,14 @@ function showTab(id){
   const prev=active();
   if(prev && prev.id!==id && prev.editing) flushSave(prev);   // 切文档强制落盘
   if(prev && prev.id!==id && isStartTab(prev)) homeKeepScroll(prev);
+  if(prev && prev.id!==id) homeSortClose(false);
   curTab=id;
   if(isStartTab(t)) HM_LAST=id;      // 云和 showInHome 回「上次待过的那个开始页」
   $$('#panes .pane').forEach(p=>p.classList.toggle('on', p.id==='pane-'+id));
   /* 开始页留着以后，别处打开过文件再切回来，「最近打开」和「上次停在」得跟上：
      上次画完之后 ST.recents 变过才悄悄重画（滚动、焦点留着），没变不动。 */
   if(isStartTab(t)) homeBackScroll(t);
+  if(isStartTab(t) && t.hseesel) homeSeeSel(t);  // 藏着时换过排序：选中的那行挪出了可视范围就滚到看得见
   if(isStartTab(t) && t.hrec!=null && t.hrec!==homeRecSig()) paintPage(t, {quiet:true});
   growAllEd();                       // 藏着时换过字的源码框（别的标签里点了「改用对方的」）这时才量得出高度，不量下半截被裁掉
   // 编辑区的判据看的是 #doc，所以 id 跟着当前这一份走
@@ -7299,6 +7445,7 @@ function newPane(t){
         return;
       }
       if(act.dataset.act==='addnb'){ addVaultFlow(); return; }
+      if(act.dataset.act==='hsort'){ if(HM_SORTM.tab===t.id) homeSortClose(true); else homeSortOpen(t, act); return; }
       // 收放两个方向都走这一颗：默认（undefined）＝收着，按一下展开，再按一下收回
       if(act.dataset.act==='nbfold'){ ST.nbFold=(ST.nbFold===false); saveST(); repaintPages(); return; }
     }
@@ -8286,9 +8433,12 @@ function relTree(book){
     }
     node.files.push(i);
   });
+  /* 顺手记 m：这个文件夹里（含所有下级）md / html 最大的修改时间，开始页「按最近修改」用 */
   (function count(nd){
-    let n=nd.files.length;
-    nd.dirs.forEach(k=>{ n+=count(k); });
+    let n=nd.files.length, m=0;
+    nd.files.forEach(i=>{ const v=+i.修改时间||0; if(v>m) m=v; });
+    nd.dirs.forEach(k=>{ n+=count(k); if(k.m>m) m=k.m; });
+    nd.m=m;
     return (nd.n=n);
   })(root);
   return root;
@@ -14282,6 +14432,7 @@ $('#outfloat').addEventListener('click', e=>{
 addEventListener('pointerdown', e=>{
   if(!e.target.closest('#ctx')) closeCtx();
   if(!e.target.closest('#tabpick') && !e.target.closest('#tabmore')) closeTabPick();
+  if(!e.target.closest('.hm-menu') && !e.target.closest('.hm-sortb')) homeSortClose(false);
   if(olFloatOn() && !e.target.closest('#outfloat') && !e.target.closest('[data-dt="outline"]')){
     closeOlFloat(); syncToc();
   }
@@ -14289,8 +14440,9 @@ addEventListener('pointerdown', e=>{
   if(userPopOn() && !e.target.closest('#userPop') && !e.target.closest('#userChip')) closeUserPop();
 }, true);
 addEventListener('resize', ()=>{ layoutTabs(); growAllEd(); syncRel(); refitPaths(); placeType();
-  placeUserPop();
+  placeUserPop(); homeSortPlace();
   if(tabPickOn()) openTabPick(); });
+addEventListener('scroll', ()=>homeSortPlace(), true);   // 文件夹卡、开始页滚了，排序菜单跟着按钮走
 if(window.ResizeObserver){
   const pane=$('#docpane');
   if(pane) new ResizeObserver(()=>{ layoutTabs(); growAllEd(); syncRel(); refitPaths(); }).observe(pane);
@@ -14385,6 +14537,7 @@ window.AMN = {
   print(){ try{ window.print(); }catch(e){} },
   escape(){
     if($('#ctx').classList.contains('on')){ closeCtx(); return; }
+    if(homeSortClose(true)) return;
     if(tabPickOn()){ closeTabPick(); return; }
     if(olFloatOn()){ closeOlFloat(); syncToc(); return; }
     if($('#slash').classList.contains('on')){ hideSlash(); return; }   // 看得见就先收它，这一下 Esc 到此为止

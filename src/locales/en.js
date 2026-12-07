@@ -654,6 +654,9 @@ window.AMN_I18N["en"] = {
   },
   "添加笔记本": "Add notebook",
   "在左边翻到这个文件夹": "Show this folder on the left",
+  "文件夹排序": "Sort folders",
+  "按名称": "By name",
+  "按最近修改": "By last modified",
   "不在这十篇里？按 {kbd} 搜一搜。": "Not in these ten? Press {kbd} to search.",
   "只看哪种文件": "Show only",
   "这一层 {n} 篇": {
