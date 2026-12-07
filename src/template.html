@@ -1085,6 +1085,19 @@ button.hm-where:hover{color:var(--accent-ink);background:var(--accent-soft)}
   font-variant-numeric:tabular-nums;pointer-events:none}
 .hm-dt b{color:var(--accent-ink);font-weight:500;flex:none}
 .hm-dt .hm-last{white-space:pre}
+/* ✦ 署名（5.6 那枚，homeAgentDt）：只有带署名的卡换这一套，没署名的卡还是上面那条。
+   左到右不折行：时间 flex:none 钉在最右；前面一格 .hm-dtl 装「✦ 名字」和「上次停在 · 」，
+   它自己折行、第二行被裁掉——所以放不下时先丢「上次停在 · 」，再挤名字（省略号），
+   挤到底还剩 ✦（.hm-ag 的 min-width 留着 ✦ 的宽）。时间排在 ✦ 前面：时间自己就快占满一行时
+   （窄于网格下限的卡），让出来的是 ✦，时间照旧贴右。颜色、字重跟列表里的 .agentmark 同一套。 */
+.hm-dt.hm-dta{flex-direction:row;flex-wrap:nowrap;justify-content:flex-end}
+.hm-dta .hm-tm{flex:none}
+.hm-dtl{flex:0 1 auto;min-width:0;height:28px;overflow:hidden;
+  display:flex;flex-wrap:wrap;justify-content:flex-end;align-content:flex-start}
+.hm-ag{display:flex;flex:0 1 auto;min-width:1.4em;max-width:calc(100% - 8px);margin-right:8px;
+  color:var(--accent);font-weight:500;pointer-events:auto;cursor:pointer}
+.hm-ag i{flex:none;font-style:normal;white-space:pre}
+.hm-agn{min-width:0;overflow:hidden;text-overflow:ellipsis}
 /* 按下去不缩（自查 D087）：全局 button:active{transform:scale(.98)} 一挂上，这颗按钮就成了
    自己 ::after 的包含块，铺满整卡的 ::after 缩回按钮本身那一小块；在空白处按下、抬起时
    落点已经不在按钮上，click 落到卡片 div，代理找不到 [data-open]。按下的反馈交给悬停那层底色。 */
@@ -5842,7 +5855,8 @@ function homeCardHtml(i, mode, first){
     + ` aria-label="${esc(TR('打开 {title}',{title}))}">${thumbHtml(i)}<span class="hm-tt">${esc(title)}</span></button>`;
   if(mode!=='recent'){
     return `<div class="hm-card" role="listitem">${open}<span class="hm-ds">${esc(rowDesc(i))}</span>`
-      + `<span class="hm-dt num">${esc(fmtWhen(i.修改时间))}</span></div>`;
+      + (i.代理 ? homeAgentDt(i, `<span class="hm-tm">${esc(fmtWhen(i.修改时间))}</span>`, '')
+        : `<span class="hm-dt num">${esc(fmtWhen(i.修改时间))}</span>`) + `</div>`;
   }
   const at=rel.lastIndexOf('/');
   const dir=at<0 ? '' : rel.slice(0, at);
@@ -5851,8 +5865,22 @@ function homeCardHtml(i, mode, first){
   else if(homeRootFiles().length) where=`<button type="button" class="hm-where" data-hgoto="/root" title="${esc(TR('在左边翻到这个文件夹'))}">${esc(TR('库根'))}</button>`;
   else where=`<span class="hm-where">${esc(TR('库根'))}</span>`;
   const when=esc(fmtWhen(openedAt(rel) || i.修改时间));
+  if(i.代理){
+    return `<div class="hm-card" role="listitem">${open}${where}`
+      + (first ? homeAgentDt(i, `<b>${when}</b>`, `<b class="hm-last">${esc(TR('上次停在'))} · </b>`)
+        : homeAgentDt(i, `<span class="hm-tm">${when}</span>`, '')) + `</div>`;
+  }
   const dt = first ? `<b>${when}</b><b class="hm-last">${esc(TR('上次停在'))} · </b>` : when;
   return `<div class="hm-card" role="listitem">${open}${where}<span class="hm-dt num">${dt}</span></div>`;
+}
+/* 带 ✦ 署名的那一行（没署名的卡不走这里，一个字不变）。左到右：✦ 名字、［上次停在 · ］、时间。
+   放不下时先丢「上次停在 · 」（.hm-dtl 折行，第二行被裁掉），再把名字截成省略号直到只剩 ✦，
+   时间不动。署名那枚自己接鼠标：悬停看 title 里完整的「✦ 名字」；它也挂 data-open，
+   点、右键、中键跟点卡片一样。读屏读的是 DOM 里的全名，截不截都一样。 */
+function homeAgentDt(i, time, last){
+  const who=esc(i.代理), k=kindOf(i)==='html'?'html':'md';
+  return `<span class="hm-dt hm-dta num"><span class="hm-dtl"><span class="hm-ag" data-open="${esc(i.路径)}" data-kind="${k}" title="✦ ${who}">`
+    + `<i>✦ </i><span class="hm-agn">${who}</span></span>${last}</span>${time}</span>`;
 }
 function homeRecentHtml(t){
   const list=homeRecent();
