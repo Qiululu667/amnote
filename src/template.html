@@ -6038,7 +6038,8 @@ function homeGoto(t, path){
 }
 /* 旧入口（文件夹芯片 ⌘ 单击、「打开所在文件夹」、关联面板、随手记文件夹、已收藏）一律回首页：
    有开始页标签就切过去（优先上次待过的），没有就开一个；再在左边翻到 target。
-   target：前缀路径；'' 或 '/root'＝库根（单库根上有文件时）否则最近打开；'/pins'＝已收藏。
+   target：前缀路径；'' 或 '/root'＝库根（单库根上有文件时）否则最近打开；'/pins'＝已收藏；
+   '/recent'＝最近打开并把右边滚回顶。
    特殊值一律以 / 开头：前缀路径不会以 / 开头，叫 @pins、@root 的文件夹不会撞上。
    文件夹已经不在了就停在最近打开。SOLO 没有开始页，回 false 让调用方走老路。 */
 var HM_LAST=null;     // var：showTab 在前面也可能先用到
@@ -6059,6 +6060,7 @@ function showInHome(target){
     t.hv='pins'; t.hsel=''; t.hflash='/pins';
   }else if(p && p[0]!=='/' && homeNode(p)){ homeGoto(t, p); return true; }
   else if((p==='' || p==='/root') && homeRootFiles().length){ homeGoto(t, '/root'); return true; }
+  else if(p==='/recent'){ t.hv='recent'; t.hsel=''; t.htop=true; }   // 菜单「最近」：最近打开，右边回顶
   else{ t.hv='recent'; t.hsel=''; }
   paintPage(t, {quiet:true});
   return true;
@@ -12368,6 +12370,9 @@ const CK_ICON={tab:'plus', new:'new-note', win:'newwin',
 /* 全库搜索：跟原来地址栏回车一字不差——setKw ＋ 一张搜索结果页。 */
 function runSearch(q, newTab, scope){
   q=String(q||'').trim(); if(!q) return;
+  /* 停在开始页时，搜索结果开在新标签，开始页留着（她定的：⌘K 直接回车「新开标签页」）。
+     已经开着同一个词的结果页也照旧再开一个——⌘ 回车本来就不查重。别的标签上不变。 */
+  if(!newTab && !SOLO){ const at=active(); if(at && isStartTab(at)) newTab=true; }
   setKw(q);
   const p=navigate(makeEntry('search', {q, title:q, path:TR('搜索: {q}',{q})}), {newTab:!!newTab});
   // ⌘K 里改过范围就带过去，别让结果页又跳回笔记本条那一本
@@ -14333,7 +14338,8 @@ window.AMN = {
   toggleEdit(){ const t=active(); if(!t) return; t.editing ? finishEdit() : startEdit(); },
   rescan(){ doRescan(); },
   openNotes(){ openNotesFolder(); },
-  openRecent(){ goHome(false); },
+  /* 菜单栏「最近」（她定的：回主页的最近打开）。SOLO 没有开始页，照旧走 goHome（看不到变化，跟以前一样）。 */
+  openRecent(){ if(!showInHome('/recent')) goHome(false); },
   /* 壳递进来的文件（访达双击、拖到 Dock、amnote://open、-AMNOpenAtLaunch）：
      shell:true ＝「别顶掉正在读的那一篇」，见 openDoc。页面自己的拖放和
      链接点击不带这一笔，照旧复用当前标签。 */
