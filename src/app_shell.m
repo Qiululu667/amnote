@@ -74,6 +74,8 @@
 //    拖动不靠网页的 `-webkit-app-region`：WKWebView 不认这条，全尺寸内容又把系统
 //    标题栏盖住，非全屏时窗口就拖不动。标签条的空白由 AMNDragOverlay 交给
 //    performWindowDragWithEvent:，按钮和标签仍把点击让回网页。
+//    独立阅读窗没有标签条。网页在顶上留一条空白（#soloDrag），AMNWindow 在
+//    sendEvent: 里用同一份区域把窗口拖起来。不拦的话标题栏把点击吃掉，窗口却不动。
 // 8. 冷启动时 application:openURLs: 会在 applicationDidFinishLaunching: 之前到达。
 //    _pendingOpens 必须在 init 里建好；didFinishLaunching 里不许换成新数组，
 //    否则访达双击进来的路径会被静默丢掉，窗口只停在首页。flushPending
@@ -1387,24 +1389,39 @@ static NSArray<NSValue *> *amnParseRects(id raw) {
     return out;
 }
 
-@interface AMNDragOverlay : NSView
-@property (nonatomic, weak) PortalWebView *web;
-@end
-
-@implementation AMNDragOverlay
-
-- (BOOL)isOpaque { return NO; }
-- (BOOL)acceptsFirstMouse:(NSEvent *)event {
-    (void)event;
-    return YES;
+/// 红绿灯，以及标题旁那枚能把文件拖出去的小图标。点在它们上面不拿去拖窗口。
+static BOOL amnWindowPointHitsControl(NSWindow *window, NSPoint inWindow) {
+    if (!window) return NO;
+    NSWindowButton kinds[4] = {
+        NSWindowCloseButton,
+        NSWindowMiniaturizeButton,
+        NSWindowZoomButton,
+        NSWindowDocumentIconButton
+    };
+    BOOL sawTraffic = NO;
+    CGFloat trafficRight = 0;
+    for (int i = 0; i < 4; i++) {
+        NSButton *b = [window standardWindowButton:kinds[i]];
+        if (!b || b.isHiddenOrHasHiddenAncestor || b.alphaValue < 0.05) continue;
+        NSRect r = [b convertRect:b.bounds toView:nil];
+        if (r.size.width < 1 || r.size.height < 1) continue;
+        if (r.size.width > 48 || r.size.height > 48) continue;
+        // 只把靠左的那三颗算进「整簇让回去」。文件图标在标题旁边，单独认。
+        if (kinds[i] != NSWindowDocumentIconButton && NSMinX(r) < 120) {
+            sawTraffic = YES;
+            if (NSMaxX(r) > trafficRight) trafficRight = NSMaxX(r);
+        }
+        if (NSPointInRect(inWindow, NSInsetRect(r, -4, -4))) return YES;
+    }
+    // 三颗灯之间的缝也让回去。缝上起步拖，灯就要点不中。
+    if (sawTraffic && inWindow.x <= trafficRight + 8) return YES;
+    return NO;
 }
 
 /// local 是内容视图坐标（左下角为原点，不受网页视图翻转影响）。
 /// 网页报来的矩形是视口左上角的 CSS 像素，跟网页视图的 frame 顶边对齐。
 /// 不能把点换进 WKWebView 再翻一次：它自己是翻转的，顶上的标签条会被算成窗口底部。
-- (BOOL)claimsContentPoint:(NSPoint)local {
-    PortalWebView *web = self.web;
-    NSWindow *window = self.window;
+static BOOL amnContentPointStartsDrag(NSWindow *window, PortalWebView *web, NSPoint local) {
     if (!web || !window) return NO;
     if (window.styleMask & NSWindowStyleMaskFullScreen) return NO;
     NSRect frame = web.frame;
@@ -1414,18 +1431,15 @@ static NSArray<NSValue *> *amnParseRects(id raw) {
     // 外缘留给缩放。左边约 74px 是红绿灯，让回系统，不拿来拖。
     if (cssX < 74 || cssY < kDragEdge) return NO;
     if (cssX > NSWidth(frame) - kDragEdge) return NO;
-    return amnPointInDragRegions(cssX, cssY, web.dragBands, web.dragHoles);
+    if (!amnPointInDragRegions(cssX, cssY, web.dragBands, web.dragHoles)) return NO;
+    NSView *content = window.contentView;
+    if (!content) return NO;
+    if (amnWindowPointHitsControl(window, [content convertPoint:local toView:nil])) return NO;
+    return YES;
 }
 
-- (NSView *)hitTest:(NSPoint)point {
-    // point 是父视图（内容视图）的坐标，跟 claimsContentPoint: 用的是同一套。
-    if (![self claimsContentPoint:point]) return nil;
-    return self;
-}
-
-- (void)mouseDown:(NSEvent *)event {
-    NSWindow *window = self.window;
-    if (event.buttonNumber != 0 || event.clickCount != 1 || !window) return;
+static void amnPerformWindowDrag(NSWindow *window, NSEvent *event) {
+    if (!window || !event) return;
     NSTimeInterval t0 = [NSDate timeIntervalSinceReferenceDate];
     [window performWindowDragWithEvent:event];
     // 系统这下若没接住，会立刻返回，鼠标仍按着。这时自己跟着鼠标挪窗口。
@@ -1443,6 +1457,34 @@ static NSArray<NSValue *> *amnParseRects(id raw) {
         [window setFrameOrigin:NSMakePoint(origin.x + (now.x - start.x),
                                            origin.y + (now.y - start.y))];
     }
+}
+
+@interface AMNDragOverlay : NSView
+@property (nonatomic, weak) PortalWebView *web;
+@end
+
+@implementation AMNDragOverlay
+
+- (BOOL)isOpaque { return NO; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)event {
+    (void)event;
+    return YES;
+}
+
+- (BOOL)claimsContentPoint:(NSPoint)local {
+    return amnContentPointStartsDrag(self.window, self.web, local);
+}
+
+- (NSView *)hitTest:(NSPoint)point {
+    // point 是父视图（内容视图）的坐标，跟 claimsContentPoint: 用的是同一套。
+    if (![self claimsContentPoint:point]) return nil;
+    return self;
+}
+
+- (void)mouseDown:(NSEvent *)event {
+    NSWindow *window = self.window;
+    if (event.buttonNumber != 0 || event.clickCount != 1 || !window) return;
+    amnPerformWindowDrag(window, event);
 }
 
 @end
@@ -1565,6 +1607,21 @@ static PortalWebView *amnWebForWindow(NSWindow *window) {
     return amnFindWeb(root);
 }
 
+/// 独立阅读窗顶上那条空白。标题栏盖在网页上时会把点击吃掉却不拖窗口，
+/// 所以在送进视图之前先看一眼。其它窗口仍走原来的拖动层。
+static BOOL amnSoloShouldDrag(NSWindow *window, NSEvent *event) {
+    if (!window || !event) return NO;
+    if (event.buttonNumber != 0 || event.clickCount != 1) return NO;
+    if (event.window && event.window != window) return NO;
+    if (![window.identifier isEqualToString:@"amn.solo"]) return NO;
+    if (window.attachedSheet) return NO;
+    PortalWebView *web = amnFindWeb(window.contentView);
+    NSView *content = window.contentView;
+    if (!web || !content) return NO;
+    NSPoint local = [content convertPoint:event.locationInWindow fromView:nil];
+    return amnContentPointStartsDrag(window, web, local);
+}
+
 @implementation AMNWindow
 
 - (instancetype)initWithContentRect:(NSRect)contentRect
@@ -1574,6 +1631,21 @@ static PortalWebView *amnWebForWindow(NSWindow *window) {
     self = [super initWithContentRect:contentRect styleMask:style backing:backingStoreType defer:flag];
     if (self) amnArmEscapeMonitor();
     return self;
+}
+
+- (void)sendEvent:(NSEvent *)event {
+    // 拖动自己会再进事件循环。同一下点击不能再进来一次，否则套住。
+    static BOOL dragging = NO;
+    if (!dragging && event.type == NSEventTypeLeftMouseDown && amnSoloShouldDrag(self, event)) {
+        dragging = YES;
+        @try {
+            amnPerformWindowDrag(self, event);
+        } @finally {
+            dragging = NO;
+        }
+        return;
+    }
+    [super sendEvent:event];
 }
 
 - (BOOL)amn_keepFullScreenForEscape:(NSEvent *)event {
@@ -2357,6 +2429,11 @@ static void amnArmEscapeMonitor(void) {
             [w removeFromSuperview];
             [_soloWebs removeObject:w];
         }
+        for (NSView *v in [win.contentView.subviews copy]) {
+            if ([v isKindOfClass:AMNDragOverlay.class]) [v removeFromSuperview];
+        }
+        if ([win.contentView isKindOfClass:AMNContentView.class])
+            ((AMNContentView *)win.contentView).dragOverlay = nil;
         win.delegate = nil;
         [_soloWins removeObject:win];
         return;
@@ -2805,8 +2882,9 @@ static void amnArmEscapeMonitor(void) {
         return;
     }
 
-    // 标签条空白的位置。主窗和完整浏览器辅窗都要，排在按窗口分岔之前。
-    // 独立文稿窗有自己的系统标题栏，网页报来的空列表写上也不生效（那边没有拖动层）。
+    // 标签条空白、以及独立阅读窗顶上那条空白的位置。主窗、辅窗、独立阅读窗都要，
+    // 排在按窗口分岔之前。独立阅读窗的拖动手势在 AMNWindow sendEvent: 里，
+    // 区域仍然写在发件的这块 webview 上。
     if ([type isEqualToString:@"dragRegions"]) {
         WKWebView *host = message.webView;
         if ([host isKindOfClass:PortalWebView.class]) {
@@ -4554,7 +4632,8 @@ static BOOL isBenignNavError(NSError *e) {
     win.releasedWhenClosed = NO;          // 关掉的清理走 windowWillClose:
     win.delegate = self;
     win.tabbingMode = NSWindowTabbingModeDisallowed;
-    NSView *content = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, ww, hh)];
+    // 跟主窗同一块内容视图：网页有时会把盖在上面的点击抢走，先问拖动层。
+    AMNContentView *content = [[AMNContentView alloc] initWithFrame:NSMakeRect(0, 0, ww, hh)];
     content.wantsLayer = YES;
     win.contentView = content;
     // 从主窗口左上角往下错开，别几个窗口叠在同一个位置
@@ -4579,6 +4658,8 @@ static BOOL isBenignNavError(NSError *e) {
     [self attachPasteSnap:web];
 
     [content addSubview:web];
+    // 顶上空白的拖动主要走 sendEvent:。这一层是备用：点击没被标题栏接住、落到网页上时仍能拖。
+    [self installDragOverlayFor:web in:content];
     [_soloWebs addObject:web];
     [_soloWins addObject:win];
     [win makeKeyAndOrderFront:nil];

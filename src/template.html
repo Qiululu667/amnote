@@ -2338,6 +2338,11 @@ body.onb #chrome,body.onb #app,body.onb #banners{display:none!important}
 #onbDrag{position:fixed;left:0;right:0;top:0;height:42px;z-index:151;display:none;
   -webkit-app-region:drag}
 body.onb.shell #onbDrag{display:block}
+/* 独立阅读窗没有标签条。这一条跟系统标题栏叠在同一处，壳靠它的矩形拖窗口。
+   自己不接点击：红绿灯、文件小图标和正文都在它下面。 */
+#soloDrag{position:fixed;left:0;right:0;top:0;height:var(--tabstrip-h);z-index:1;
+  display:none;pointer-events:none;-webkit-app-region:drag}
+body.shell.solo #soloDrag{display:block}
 #onbWrap .onb-card{width:600px;max-width:100%;border-radius:var(--r-xl);background:var(--card-face);
   box-shadow:var(--el-3);padding:36px 24px 26px;animation:arrive .3s var(--ease-out)}
 #onbWrap .onb-head{text-align:center;padding:0 14px}
@@ -2490,7 +2495,7 @@ body.solo #chrome{display:none!important}
   #chrome,#toast,
   .doc-toolbar,.formatbar,.doc-end,.editor-hint,
   #banners,#ctx,#fmt,#wlpick,#tabpick,#cmdkWrap,#qlwrap,#cfgWrap,#slash,#typeWrap,
-  #userPop,#onbWrap,#onbDrag{display:none!important}
+  #userPop,#onbWrap,#onbDrag,#soloDrag{display:none!important}
   #app{display:block!important;padding-top:0!important;height:auto!important}
   #docpane{position:static;overflow:visible}
   #panes{position:static}
@@ -2843,6 +2848,7 @@ body.solo #chrome{display:none!important}
 </div>
 
 <div id="onbDrag" aria-hidden="true"></div>
+<div id="soloDrag" aria-hidden="true"></div>
 <div id="onbWrap" role="dialog" aria-modal="true" aria-label="欢迎使用 AM·Note"></div>
 <script>
 const DATA = /*__DATA__*/null/*__DATA__*/;
@@ -2978,6 +2984,9 @@ function amnPublishDragRegions(){
   });
   const onb=box($('#onbDrag'));
   if(onb) bands.push(onb);
+  // 独立阅读窗没有标签条。顶上这条空白就是标题栏的位置，高度跟 --tabstrip-h 一致。
+  const solo=box($('#soloDrag'));
+  if(solo && solo[3]<=80) bands.push(solo);
   ['#cfgWrap','#cmdkWrap','#qlwrap','#ctx','#tabpick','#slash','#typeWrap','#userPop','#wlpick','#outfloat'].forEach(sel=>hole($(sel)));
   post({type:'dragRegions', bands:bands, holes:holes});
 }
@@ -2994,7 +3003,7 @@ if(SHELL){
   if(dragStrip) dragWatch.observe(dragStrip,{subtree:true,childList:true,attributes:true,attributeFilter:['class','hidden','style']});
   const dragPanes=$('#panes');
   if(dragPanes) dragWatch.observe(dragPanes,{subtree:true,childList:true,attributes:true,attributeFilter:['class']});
-  ['#cfgWrap','#cmdkWrap','#qlwrap','#ctx','#tabpick','#slash','#typeWrap','#userPop','#wlpick','#outfloat','#onbDrag'].forEach(sel=>{
+  ['#cfgWrap','#cmdkWrap','#qlwrap','#ctx','#tabpick','#slash','#typeWrap','#userPop','#wlpick','#outfloat','#onbDrag','#soloDrag'].forEach(sel=>{
     const el=$(sel); if(el) dragWatch.observe(el,{attributes:true,attributeFilter:['class','style']});
   });
   addEventListener('resize', amnPublishDragRegionsSoon);
