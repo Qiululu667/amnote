@@ -290,17 +290,13 @@ window.AMN_I18N["en"] = {
   "跟随系统": "System",
   "浅色": "Light",
   "深色": "Dark",
-  "系统": "System",
   "宋体": "Serif",
   "等宽": "Monospace",
   "紧凑": "Compact",
   "舒适": "Comfortable",
-  "宽阔": "Wide",
   "主题": "Theme",
   "字体": "Font",
   "正文字号": "Text size",
-  "正文宽度": "Text width",
-  "行高": "Line height",
   "标题一": "Heading 1",
   "标题二": "Heading 2",
   "标题三": "Heading 3",
@@ -335,9 +331,6 @@ window.AMN_I18N["en"] = {
   "标准##栏宽": "Standard",
   "宽": "Wide",
   "打开文档时默认显示大纲": "Show the outline when a note opens",
-  "开始页": "Start page",
-  "开始页显示文件夹入口": "Show folders on the Start page",
-  "恢复默认": "Restore defaults",
   "正在整理…": "Indexing…",
   "收录 {n} 篇": {
     "one": "{n} note indexed",
@@ -669,5 +662,6 @@ window.AMN_I18N["en"] = {
     "one": " It has {n} folder inside — open it on the left.",
     "other": " It has {n} folders inside — open them on the left."
   },
-  "还没有收藏。": "Nothing pinned yet."
+  "还没有收藏。": "Nothing pinned yet.",
+  "已退出编辑，未插入粘贴内容": "Exited editing; pasted content wasn't inserted"
 };

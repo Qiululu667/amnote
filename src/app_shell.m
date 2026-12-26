@@ -146,9 +146,9 @@ static const CGFloat kFindBarH = 38;
 /// 只有查找栏拿它定位——查找栏要吊在文档头下面，不能盖住标签。
 static const CGFloat kChromeH = 90;
 
-/// 菜单校验不许同步等 JS。做法是定时把 AMN.state() 的结果抓回来缓存，
-/// validateMenuItem: 只读缓存。0.5 秒是「按下菜单前状态已经对了」的够用值。
-static const NSTimeInterval kStateTick = 0.5;
+/// 菜单校验不许同步等 JS。前端状态变化时会主动推送 {type:'state'}，
+/// 定时器仅作低频兜底，并允许系统合并唤醒，避免空闲时频繁跨进程往返。
+static const NSTimeInterval kStateTick = 2.5;
 
 /// 也跟 /__open 回给 Agent 的那句「门户开着的话 3 秒内打开」对得上。
 
@@ -1048,7 +1048,10 @@ static void applySeamlessChrome(NSWindow *window) {
     if (!window) return;
     window.titlebarAppearsTransparent = YES;
     window.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
     if (window.toolbar) window.toolbar.showsBaselineSeparator = NO;
+#pragma clang diagnostic pop
     NSWindowStyleMask mask = window.styleMask;
     if ((mask & NSWindowStyleMaskTitled) && !(mask & NSWindowStyleMaskFullSizeContentView)) {
         window.styleMask = mask | NSWindowStyleMaskFullSizeContentView;
@@ -1072,25 +1075,89 @@ static void applySeamlessChrome(NSWindow *window) {
 @property (nonatomic, strong) NSTask   *task;
 @property (nonatomic, assign) NSInteger port;
 @property (nonatomic, assign) BOOL      adopted;
-@property (nonatomic, copy)   NSString *stderrText;
+@property (nonatomic, readonly, copy) NSString *stderrText;
 - (instancetype)initWithTools:(NSString *)dir vault:(NSString *)vault;
 - (BOOL)startAndReturnError:(NSString **)errOut;
 - (NSString *)tailStderr;
 - (void)stop;
 @end
 
+static const NSUInteger kMaxStderrLen = 32 * 1024;
+
+/// 从头部裁掉 NSMutableString 多余前缀，对齐完整字符序列边界，
+/// 防止劈开 UTF-16 代理对或 emoji 组合序列导致非法 UTF-8。
+static void amnTrimStringHead(NSMutableString *buf, NSUInteger maxLen) {
+    if (!buf || buf.length <= maxLen) return;
+    NSUInteger cut = buf.length - maxLen;
+    if (cut < buf.length) {
+        NSRange seq = [buf rangeOfComposedCharacterSequenceAtIndex:cut];
+        cut = NSMaxRange(seq);
+    }
+    if (cut > buf.length) cut = buf.length;
+    if (cut > 0) [buf deleteCharactersInRange:NSMakeRange(0, cut)];
+}
+
+/// 拿到端口后挂到 stdout 读端的极轻静默排空 handler：不捕获任何外部状态、不留存内存，
+/// 既防止子进程 stdout 写满 64KB 管道缓冲区阻塞，又在 EOF 时立即置 nil 杜绝空转。
+static void amnInstallDrainHandler(NSFileHandle *rh) {
+    if (!rh) return;
+    rh.readabilityHandler = ^(NSFileHandle *h) {
+        @autoreleasepool {
+            NSData *d = nil;
+            @try { d = h.availableData; }
+            @catch (NSException *e) { h.readabilityHandler = nil; return; }
+            if (!d.length) { h.readabilityHandler = nil; return; }
+        }
+    };
+}
+
 @implementation PortalService {
-    NSLock *_lock;
+    NSLock          *_lock;
+    NSMutableString *_stderrBuf;
+    NSPipe          *_outPipe;
+    NSPipe          *_errPipe;
 }
 
 - (instancetype)initWithTools:(NSString *)dir vault:(NSString *)vault {
     if ((self = [super init])) {
         _toolsDir = [dir copy];
         _vaultPath = [vault copy];
-        _stderrText = @"";
+        _stderrBuf = [NSMutableString string];
         _lock = [NSLock new];
     }
     return self;
+}
+
+- (NSString *)stderrText {
+    [_lock lock];
+    NSString *copy = [_stderrBuf copy];
+    [_lock unlock];
+    return copy;
+}
+
+- (void)closePipes {
+    NSPipe *op = nil, *ep = nil;
+    [_lock lock];
+    op = _outPipe; _outPipe = nil;
+    ep = _errPipe; _errPipe = nil;
+    [_lock unlock];
+    if (op) {
+        NSFileHandle *rh = op.fileHandleForReading;
+        rh.readabilityHandler = nil;
+        [rh closeAndReturnError:nil];
+    }
+    if (ep) {
+        NSFileHandle *rh = ep.fileHandleForReading;
+        rh.readabilityHandler = nil;
+        [rh closeAndReturnError:nil];
+    }
+}
+
+- (void)dealloc {
+    [self closePipes];
+    if (!_adopted && _task && _task.isRunning) {
+        [_task terminate];
+    }
 }
 
 - (BOOL)startAndReturnError:(NSString **)errOut {
@@ -1176,58 +1243,100 @@ static void applySeamlessChrome(NSWindow *window) {
     env[@"AMNOTE_SUPPORT_DIR"] = supportDir();
     t.environment = env;
 
+    [self closePipes];
     NSPipe *out = [NSPipe pipe], *err = [NSPipe pipe];
+    [_lock lock];
+    _outPipe = out;
+    _errPipe = err;
+    [_stderrBuf setString:@""];
+    [_lock unlock];
     t.standardOutput = out;
     t.standardError = err;
 
     dispatch_semaphore_t sem = dispatch_semaphore_create(0);
     __block NSInteger found = 0;
+    __block BOOL signaled = NO;
     __block NSMutableString *outBuf = [NSMutableString string];
+    NSObject *outLock = [NSObject new];
     __weak typeof(self) weakSelf = self;
 
     // 第一行 stdout 就是端口号（portal_server.py 末尾 print(port, flush=True)）
+    // EOF 必须立刻清掉 readabilityHandler 杜绝空转；拿到端口后清空释放 outBuf 并切到极轻静默排空 handler，
+    // 既不占内存也防止后续依赖往 stdout 打印超 64KB 塞满管道缓冲区导致子进程阻塞。
     out.fileHandleForReading.readabilityHandler = ^(NSFileHandle *h) {
-        NSData *d = h.availableData;
-        if (!d.length) return;
+        NSData *d = nil;
+        @try { d = h.availableData; }
+        @catch (NSException *e) { h.readabilityHandler = nil; return; }
+        if (!d.length) { h.readabilityHandler = nil; return; }
         NSString *s = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
         if (!s) return;
-        @synchronized (outBuf) {
+        BOOL shouldSignal = NO;
+        @synchronized (outLock) {
+            if (found > 0) {
+                [outBuf setString:@""];
+                outBuf = nil;
+                amnInstallDrainHandler(h);
+                return;
+            }
+            if (!outBuf) outBuf = [NSMutableString string];
             [outBuf appendString:s];
-            if (found == 0 && [outBuf containsString:@"\n"]) {
+            if ([outBuf containsString:@"\n"]) {
                 NSString *line = [outBuf componentsSeparatedByString:@"\n"].firstObject;
                 NSInteger n = [[line stringByTrimmingCharactersInSet:
                                 NSCharacterSet.whitespaceCharacterSet] integerValue];
-                if (n > 0) { found = n; dispatch_semaphore_signal(sem); }
+                if (n > 0) {
+                    found = n;
+                    [outBuf setString:@""];
+                    outBuf = nil;
+                    amnInstallDrainHandler(h);
+                    if (!signaled) { signaled = YES; shouldSignal = YES; }
+                }
+            }
+            if (outBuf && outBuf.length > 4096) {
+                amnTrimStringHead(outBuf, 4096);
             }
         }
+        if (shouldSignal) dispatch_semaphore_signal(sem);
     };
 
-    // stderr 全程收着。起不来的时候要靠它告诉用户到底怎么了，
+    // stderr 全程收着（限尾 32 KB，按完整字符序列边界截断）。起不来的时候要靠它告诉用户到底怎么了，
     // 尤其是 TCC 没给权限那种 Operation not permitted。
     err.fileHandleForReading.readabilityHandler = ^(NSFileHandle *h) {
-        NSData *d = h.availableData;
-        if (!d.length) return;
+        NSData *d = nil;
+        @try { d = h.availableData; }
+        @catch (NSException *e) { h.readabilityHandler = nil; return; }
+        if (!d.length) { h.readabilityHandler = nil; return; }
         NSString *s = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
         if (!s) return;
         typeof(self) me = weakSelf;
-        if (!me) return;
+        if (!me) { h.readabilityHandler = nil; return; }
         [me->_lock lock];
-        me.stderrText = [me.stderrText stringByAppendingString:s];
+        [me->_stderrBuf appendString:s];
+        if (me->_stderrBuf.length > kMaxStderrLen) {
+            amnTrimStringHead(me->_stderrBuf, kMaxStderrLen);
+        }
         [me->_lock unlock];
     };
 
     // 进程提前死掉也要把等待放开，别干等满 25 秒
     t.terminationHandler = ^(NSTask *tt) {
-        if (found == 0) dispatch_semaphore_signal(sem);
+        BOOL shouldSignal = NO;
+        @synchronized (outLock) {
+            if (found == 0 && !signaled) { signaled = YES; shouldSignal = YES; }
+        }
+        if (shouldSignal) dispatch_semaphore_signal(sem);
     };
 
     NSError *le = nil;
     if (![t launchAndReturnError:&le]) {
+        [self closePipes];
         if (errOut) *errOut = [NSString stringWithFormat:L(@"python3 启动失败\n\n%@\n%@"),
                                py, le.localizedDescription];
         return NO;
     }
-    self.task = t;
+    [_lock lock];
+    _task = t;
+    [_lock unlock];
 
     long rc = dispatch_semaphore_wait(sem,
         dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kStartTimeout * NSEC_PER_SEC)));
@@ -1253,7 +1362,7 @@ static void applySeamlessChrome(NSWindow *window) {
 
 - (NSString *)tailStderr {
     [_lock lock];
-    NSString *t = [self.stderrText stringByTrimmingCharactersInSet:
+    NSString *t = [_stderrBuf stringByTrimmingCharactersInSet:
                    NSCharacterSet.whitespaceAndNewlineCharacterSet];
     [_lock unlock];
     if (!t.length) return L(@"（服务没有输出任何错误信息）");
@@ -1262,16 +1371,23 @@ static void applySeamlessChrome(NSWindow *window) {
     return [lines componentsJoinedByString:@"\n"];
 }
 
-/// 只杀自己起的那个。复用来的不动。
+/// 只杀自己起的那个。复用来的不动。支持主线程退出时与后台线程并发调用且均等待子进程收干净。
 - (void)stop {
+    [self closePipes];
     if (self.adopted) return;
-    NSTask *t = self.task;
-    if (!t || !t.isRunning) return;
-    [t terminate];                                   // SIGTERM
-    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:2.0];
-    while (t.isRunning && [deadline timeIntervalSinceNow] > 0) usleep(50000);
-    if (t.isRunning) kill(t.processIdentifier, SIGKILL);
-    self.task = nil;
+    [_lock lock];
+    NSTask *t = _task;
+    [_lock unlock];
+    if (!t) return;
+    if (t.isRunning) {
+        [t terminate];                                   // SIGTERM
+        NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:2.0];
+        while (t.isRunning && [deadline timeIntervalSinceNow] > 0) usleep(50000);
+        if (t.isRunning) kill(t.processIdentifier, SIGKILL);
+    }
+    [_lock lock];
+    if (_task == t) _task = nil;
+    [_lock unlock];
 }
 
 @end
@@ -1289,6 +1405,10 @@ static void applySeamlessChrome(NSWindow *window) {
 /// 全屏、或者还没报过，两份都空，窗口不从网页上拖。
 @property (nonatomic, copy) NSArray<NSValue *> *dragBands;
 @property (nonatomic, copy) NSArray<NSValue *> *dragHoles;
+/// 当前 dragBands 中最大的底边 Y（CSS px），用于拖动热路径动态早退和同步覆盖层高度。
+@property (nonatomic, assign) CGFloat dragMaxBottom;
+/// 记录建这块 webview 时绑定的原始 userContentController，关窗时精准清理 handler。
+@property (nonatomic, strong) WKUserContentController *amnUCC;
 @end
 
 @implementation PortalWebView
@@ -1421,17 +1541,26 @@ static BOOL amnWindowPointHitsControl(NSWindow *window, NSPoint inWindow) {
 /// local 是内容视图坐标（左下角为原点，不受网页视图翻转影响）。
 /// 网页报来的矩形是视口左上角的 CSS 像素，跟网页视图的 frame 顶边对齐。
 /// 不能把点换进 WKWebView 再翻一次：它自己是翻转的，顶上的标签条会被算成窗口底部。
+static const CGFloat kDragOverlayH = 160.0;
+static const CGFloat kDragOverlayMaxH = 240.0;
+
 static BOOL amnContentPointStartsDrag(NSWindow *window, PortalWebView *web, NSPoint local) {
     if (!web || !window) return NO;
     if (window.styleMask & NSWindowStyleMaskFullScreen) return NO;
+    NSArray<NSValue *> *bands = web.dragBands;
+    if (!bands.count) return NO;
     NSRect frame = web.frame;
     if (!NSPointInRect(local, frame)) return NO;
     CGFloat cssX = local.x - NSMinX(frame);
     CGFloat cssY = NSMaxY(frame) - local.y;
+    // 快速坐标早退：按当前网页上报的 bands 实际最大底边动态截断，既兼容 1–2 条横幅，
+    // 又让正文区 60–120Hz 鼠标移动直接 O(1) 返回、不查系统按钮 frame。
+    CGFloat topLimit = web.dragMaxBottom > 0 ? (web.dragMaxBottom + 8.0) : kDragOverlayH;
+    if (cssY > topLimit) return NO;
     // 外缘留给缩放。左边约 74px 是红绿灯，让回系统，不拿来拖。
     if (cssX < 74 || cssY < kDragEdge) return NO;
     if (cssX > NSWidth(frame) - kDragEdge) return NO;
-    if (!amnPointInDragRegions(cssX, cssY, web.dragBands, web.dragHoles)) return NO;
+    if (!amnPointInDragRegions(cssX, cssY, bands, web.dragHoles)) return NO;
     NSView *content = window.contentView;
     if (!content) return NO;
     if (amnWindowPointHitsControl(window, [content convertPoint:local toView:nil])) return NO;
@@ -1447,15 +1576,25 @@ static void amnPerformWindowDrag(NSWindow *window, NSEvent *event) {
     if (!stillDown || [NSDate timeIntervalSinceReferenceDate] - t0 > 0.05) return;
     NSPoint origin = window.frame.origin;
     NSPoint start = NSEvent.mouseLocation;
-    while (YES) {
-        NSEvent *next = [window nextEventMatchingMask:(NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp)
-                                             untilDate:[NSDate distantFuture]
-                                                inMode:NSEventTrackingRunLoopMode
-                                               dequeue:YES];
-        if (!next || next.type == NSEventTypeLeftMouseUp) break;
-        NSPoint now = NSEvent.mouseLocation;
-        [window setFrameOrigin:NSMakePoint(origin.x + (now.x - start.x),
-                                           origin.y + (now.y - start.y))];
+    const NSEventMask dragMask =
+        NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp | NSEventMaskAppKitDefined;
+    while ((NSEvent.pressedMouseButtons & 1) != 0) {
+        @autoreleasepool {
+            NSEvent *next = [window nextEventMatchingMask:dragMask
+                                                untilDate:[NSDate dateWithTimeIntervalSinceNow:0.25]
+                                                   inMode:NSEventTrackingRunLoopMode
+                                                  dequeue:YES];
+            if ((NSEvent.pressedMouseButtons & 1) == 0) break;
+            if (!next) continue;
+            if (next.type == NSEventTypeLeftMouseUp) break;
+            if (next.type == NSEventTypeAppKitDefined) {
+                if (!NSApp.isActive || !window.isVisible) break;
+                continue;
+            }
+            NSPoint now = NSEvent.mouseLocation;
+            [window setFrameOrigin:NSMakePoint(origin.x + (now.x - start.x),
+                                               origin.y + (now.y - start.y))];
+        }
     }
 }
 
@@ -1476,7 +1615,8 @@ static void amnPerformWindowDrag(NSWindow *window, NSEvent *event) {
 }
 
 - (NSView *)hitTest:(NSPoint)point {
-    // point 是父视图（内容视图）的坐标，跟 claimsContentPoint: 用的是同一套。
+    // point 是父视图（内容视图）的坐标，先用顶部拖动层自身边界快速过滤正文区域。
+    if (!NSPointInRect(point, self.frame)) return nil;
     if (![self claimsContentPoint:point]) return nil;
     return self;
 }
@@ -1501,7 +1641,7 @@ static void amnPerformWindowDrag(NSWindow *window, NSEvent *event) {
     AMNDragOverlay *drag = self.dragOverlay;
     if (drag) {
         NSPoint local = [self convertPoint:point fromView:self.superview];
-        if ([drag claimsContentPoint:local]) return drag;
+        if (NSPointInRect(local, drag.frame) && [drag claimsContentPoint:local]) return drag;
     }
     return [super hitTest:point];
 }
@@ -1658,35 +1798,48 @@ static BOOL amnSoloShouldDrag(NSWindow *window, NSEvent *event) {
 }
 
 - (BOOL)amn_deliverEscape:(NSEvent *)event {
-    // 同一次按键会进监听，也会进 performKeyEquivalent:。按事件对象去重。
+    // 同一次按键会进监听，也会进 performKeyEquivalent:。按时间戳与弱窗口引用去重，
+    // 避免静态强引用 NSEvent 把已关闭的 AMNWindow 永远钉在内存里。
     // 交不出去不要记成已处理，后面那条路还能再试。
-    static const NSEvent *done = nil;
-    if (event == done) return YES;
+    static NSTimeInterval doneTimestamp = 0;
+    static __weak NSWindow *doneWindow = nil;
+    if (event.timestamp > 0 && event.timestamp == doneTimestamp && event.window == doneWindow) {
+        return YES;
+    }
 
     NSResponder *fr = self.firstResponder;
     // 只有查找栏的字段编辑器才走「关掉查找」。网页内部的文本视图不是它。
     if ([fr isKindOfClass:NSTextView.class]
         && [[(NSTextView *)fr delegate] isKindOfClass:NSSearchField.class]) {
-        done = event;
+        doneTimestamp = event.timestamp;
+        doneWindow = event.window;
         [(NSTextView *)fr doCommandBySelector:@selector(cancelOperation:)];
         return YES;
     }
     if ([self.identifier isEqualToString:@"amn.solo"]) {
-        done = event;
-        [self performClose:nil];
+        PortalWebView *web = amnWebForWindow(self);
+        doneTimestamp = event.timestamp;
+        doneWindow = event.window;
+        if (web.onEscape) {
+            web.onEscape();
+        } else {
+            [self performClose:nil];
+        }
         return YES;
     }
     // 5.18.9 / 5.18.10 只在视图树里找网页。全屏时第一响应者经常不在那棵树里，
     // 调用被丢掉，Esc 就完全没反应。菜单快捷键走的是委托的 amn:，这里同一条。
     id appDel = NSApp.delegate;
     if ([appDel respondsToSelector:@selector(amn:args:)]) {
-        done = event;
+        doneTimestamp = event.timestamp;
+        doneWindow = event.window;
         [(id)appDel amn:@"escape" args:nil];
         return YES;
     }
     PortalWebView *web = amnWebForWindow(self);
     if (web.onEscape) {
-        done = event;
+        doneTimestamp = event.timestamp;
+        doneWindow = event.window;
         web.onEscape();
         return YES;
     }
@@ -1731,6 +1884,27 @@ static void amnArmEscapeMonitor(void) {
     }];
 }
 
+/// 轻量弱代理，断开 WKUserContentController → AppDelegate 强引用环。
+/// didReceiveScriptMessage: 内的 isMainFrame 安全守卫在 target 侧照旧执行。
+@interface AMNWeakScriptHandler : NSObject <WKScriptMessageHandler>
+@property (nonatomic, weak) id<WKScriptMessageHandler> target;
+- (instancetype)initWithTarget:(id<WKScriptMessageHandler>)target;
+@end
+
+@implementation AMNWeakScriptHandler
+
+- (instancetype)initWithTarget:(id<WKScriptMessageHandler>)target {
+    if ((self = [super init])) { _target = target; }
+    return self;
+}
+
+- (void)userContentController:(WKUserContentController *)userContentController
+      didReceiveScriptMessage:(WKScriptMessage *)message {
+    [self.target userContentController:userContentController didReceiveScriptMessage:message];
+}
+
+@end
+
 @interface AppDelegate : NSObject <NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate,
                                    WKScriptMessageHandler, NSToolbarDelegate, NSSearchFieldDelegate,
                                    NSMenuItemValidation, NSToolbarItemValidation,
@@ -1741,10 +1915,15 @@ static void amnArmEscapeMonitor(void) {
     NSWindow       *_win;
     PortalWebView  *_web;
     PortalService  *_svc;
+    dispatch_queue_t _svcQueue;     // 串行化服务 stop / start，避免切库重入竞态与双服务
+    NSUInteger      _switchGen;     // 切库/重试代号，丢弃过期的异步回调
+    NSMutableSet<PortalService *> *_stoppingSvcs; // 正在退出或启动中的服务，退出时统一收干净
+    NSLock         *_stoppingLock;
     NSURL          *_baseURL;
     BOOL            _loadedOnce;    // 网页至少 didFinish 过一次
     BOOL            _pageReady;     // 门户发过 {type:'ready'}
     BOOL            _shown;         // N-8 首次揭幕已经做过了（一旦置位不再清，窗口开关看 _win.isVisible）
+    BOOL            _themeSynced;   // 是否已按当前 theme+accent 同步过所有窗口
 
     NSToolbar          *_toolbar;
     NSSearchField      *_searchField;
@@ -1752,6 +1931,8 @@ static void amnArmEscapeMonitor(void) {
     NSView         *_findBar;
     NSSearchField  *_findField;
     NSTextField    *_findMsg;
+    __weak NSWindow  *_findHostWin; // 查找栏当前挂载的窗口（主窗、辅窗或独立窗）
+    __weak WKWebView *_findHostWeb; // 查找栏当前作用的 webview
 
     // AMN.state() 的缓存。validateMenuItem: 只读它，绝不在里面同步等 JS。
     NSDictionary   *_state;
@@ -1761,6 +1942,7 @@ static void amnArmEscapeMonitor(void) {
     NSURL          *_docURL;        // 当前文档，分享和代理图标用
 
     id              _ctxMenuId;     // 正在弹的右键菜单的回执 id
+    __weak WKWebView *_ctxMenuWeb;  // 正在弹的右键菜单的发件 webview
     NSMutableArray<NSString *> *_pendingOpens;   // 网页还没就绪时攒下的 openPath
     BOOL            _pendingRescan; // 窗口关着的时候点了「重扫全库」，等门户就绪再补发
     BOOL            _suppressSearchEcho;
@@ -1806,6 +1988,9 @@ static void amnArmEscapeMonitor(void) {
         _pendingOpens = [NSMutableArray array];
         _soloWebs = [NSMutableArray array];
         _soloWins = [NSMutableArray array];
+        _svcQueue = dispatch_queue_create("app.amnote.service", DISPATCH_QUEUE_SERIAL);
+        _stoppingSvcs = [NSMutableSet set];
+        _stoppingLock = [NSLock new];
     }
     return self;
 }
@@ -1984,21 +2169,24 @@ static void amnArmEscapeMonitor(void) {
 /// 「库 → 添加笔记本…」，以及网页发来的 {type:'addVault'}（设置里那颗按钮）。
 /// 壳只管弹面板、坐实授权、把路径递给页面——笔记本列表归服务端持有（契约 §6.0），
 /// 这里**不写 AMNVaultPath、不重起服务**。页面没导出 AMN.addNotebooks 时静默。
-/// 投递走 amnMain:：笔记本列表只有主框那块网页管得着，独立文稿窗在前台时
-/// 按 activeWeb 投递会静默落到一块没有这个接口的网页上。
-- (void)mAddVault:(id)s {
+- (void)addVaultFrom:(WKWebView *)senderWeb {
     [NSApp activateIgnoringOtherApps:YES];
     NSArray<NSString *> *paths =
         [self pickFolders:YES
                   message:L(@"挑一个或几个文件夹当笔记本。文件留在原地，不会上传到网上。")
                    prompt:L(@"添加")];
     if (!paths.count) return;
-    [self amnMain:@"addNotebooks" args:@[paths]];
+    WKWebView *target = (senderWeb && senderWeb.window) ? senderWeb : (_web ?: [self activeWeb]);
+    [self amnOn:target fn:@"addNotebooks" args:@[paths]];
+}
+
+- (void)mAddVault:(id)s {
+    [self addVaultFrom:_web ?: [self activeWeb]];
 }
 
 /// 网页发来的 {type:'relocateVault', id:'a1b2c3d4'}：某个笔记本的文件夹找不到了
 /// （外置盘没挂上、iCloud 还没就绪），让用户重新指一个（契约 §4.9）。单选。
-- (void)relocateVault:(NSString *)nbid {
+- (void)relocateVault:(NSString *)nbid from:(WKWebView *)senderWeb {
     if (!nbid.length) return;
     [NSApp activateIgnoringOtherApps:YES];
     NSArray<NSString *> *paths =
@@ -2006,18 +2194,57 @@ static void amnArmEscapeMonitor(void) {
                   message:L(@"重新指一下这个笔记本的文件夹。文件留在原地，只是换个位置。")
                    prompt:L(@"选择文件夹")];
     if (!paths.count) return;
-    [self amnMain:@"relocateNotebook" args:@[nbid, paths.firstObject]];
+    WKWebView *target = (senderWeb && senderWeb.window) ? senderWeb : (_web ?: [self activeWeb]);
+    [self amnOn:target fn:@"relocateNotebook" args:@[nbid, paths.firstObject]];
 }
 
-/// 换库：停服务 → 拆网页 → 起新服务 → 重载。重载那一次注入 __AMN_ONBOARDING__=true，
-/// 网页据此走「整理中 → 整理好 → 三条提示」（design-spec §8 Step 2/3）。
+- (NSUInteger)nextSwitchGen {
+    [_stoppingLock lock];
+    NSUInteger g = ++_switchGen;
+    [_stoppingLock unlock];
+    return g;
+}
+
+- (NSUInteger)currentSwitchGen {
+    [_stoppingLock lock];
+    NSUInteger g = _switchGen;
+    [_stoppingLock unlock];
+    return g;
+}
+
+/// 串行停旧服再起新服：递增 _switchGen，确保前序 stop 完成后再启新服，
+/// 杜绝快速切库/重试时 adoptExisting 误复用垂死进程、双服务并发或退出遗留孤儿进程。
+- (void)restartServiceWithOld:(PortalService *)oldSvc {
+    NSUInteger gen = [self nextSwitchGen];
+    if (oldSvc) {
+        [_stoppingLock lock];
+        [_stoppingSvcs addObject:oldSvc];
+        [_stoppingLock unlock];
+    }
+    dispatch_async(_svcQueue, ^{
+        if (oldSvc) {
+            [oldSvc stop];
+            [self->_stoppingLock lock];
+            [self->_stoppingSvcs removeObject:oldSvc];
+            [self->_stoppingLock unlock];
+        }
+        if (self->_quitting || gen != [self currentSwitchGen]) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self->_quitting || gen != [self currentSwitchGen]) return;
+            [self startServiceForGen:gen];
+        });
+    });
+}
+
+/// 换库：串行停旧服（放后台，不卡主线程）→ 拆网页 → 起新服务 → 重载。重载那一次注入
+/// __AMN_ONBOARDING__=true，网页据此走「整理中 → 整理好 → 三条提示」（design-spec §8 Step 2/3）。
 /// 标记是一次性的，页面加载完就抹掉（clearOnboardingFlag）。
 - (void)switchToVault {
     _onboarding = YES;
-    [_svc stop];
+    PortalService *oldSvc = _svc;
     _svc = nil;
     [self detachWebView];
-    [self startService];
+    [self restartServiceWithOld:oldSvc];
 }
 
 /// 新建库时放进去的那一篇。只在库里一篇 .md 都没有时才写，
@@ -2069,13 +2296,20 @@ static void amnArmEscapeMonitor(void) {
     else [a runModal];
 }
 
-/// 起服务。失败走 failReason:detail:，那里可以「重试」——重试就是再调一次这个方法。
+/// 起服务。失败走 failReason:detail:，那里可以「重试」——重试走同一串行代号队列。
 - (void)startService {
-    // 起服务是同步阻塞的，扔后台，别让主线程卡住
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    NSUInteger gen = [self nextSwitchGen];
+    [self startServiceForGen:gen];
+}
+
+- (void)startServiceForGen:(NSUInteger)gen {
+    // 起服务是同步阻塞的，在串行 _svcQueue 上跑：既不卡主线程，又保证前序 stop 完成后才启动。
+    dispatch_async(_svcQueue, ^{
+        if (self->_quitting || gen != [self currentSwitchGen]) return;
         NSString *tools = locateTools();
         if (!tools) {
             dispatch_async(dispatch_get_main_queue(), ^{
+                if (self->_quitting || gen != [self currentSwitchGen]) return;
                 [self failReason:L(@"找不到程序文件，请重新编译或从发布包安装") detail:@""];
             });
             return;
@@ -2085,6 +2319,7 @@ static void amnArmEscapeMonitor(void) {
         NSString *vault = serviceRoot();     // 这一步会把占位空根建出来（真起服务才建）
         if (!vault.length) {
             dispatch_async(dispatch_get_main_queue(), ^{
+                if (self->_quitting || gen != [self currentSwitchGen]) return;
                 [self failReason:L(@"建不出笔记库目录")
                           detail:L(@"请用菜单「库 → 添加笔记本…」选一个可写的文件夹。")];
             });
@@ -2092,12 +2327,35 @@ static void amnArmEscapeMonitor(void) {
         }
         PortalService *svc = [[PortalService alloc] initWithTools:tools vault:vault];
         svc.notebooksFile = notebooksFileForRoot(vault);
+        [self->_stoppingLock lock];
+        [self->_stoppingSvcs addObject:svc];
+        [self->_stoppingLock unlock];
         NSString *err = nil;
         if (![svc startAndReturnError:&err]) {
-            dispatch_async(dispatch_get_main_queue(), ^{ [self failWithMessage:err]; });
+            [self->_stoppingLock lock];
+            [self->_stoppingSvcs removeObject:svc];
+            [self->_stoppingLock unlock];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (self->_quitting || gen != [self currentSwitchGen]) return;
+                [self failWithMessage:err];
+            });
             return;
         }
-        dispatch_async(dispatch_get_main_queue(), ^{ [self serviceReady:svc]; });
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self->_quitting || gen != [self currentSwitchGen]) {
+                dispatch_async(self->_svcQueue, ^{
+                    [svc stop];
+                    [self->_stoppingLock lock];
+                    [self->_stoppingSvcs removeObject:svc];
+                    [self->_stoppingLock unlock];
+                });
+                return;
+            }
+            [self->_stoppingLock lock];
+            [self->_stoppingSvcs removeObject:svc];
+            [self->_stoppingLock unlock];
+            [self serviceReady:svc];
+        });
     });
 }
 
@@ -2155,17 +2413,21 @@ static void amnArmEscapeMonitor(void) {
     [_ucc addUserScript:[self shellUserScript]];
 }
 
-/// 盖一层透明拖动条。同一块内容视图里旧的先摘掉，避免关窗重开叠两层。
+/// 盖一层仅覆盖顶部拖动区的透明拖动条，避免在正文区覆盖整窗透明合成层。
+/// 同一块内容视图里旧的先摘掉，避免关窗重开叠两层。
 - (void)installDragOverlayFor:(PortalWebView *)web in:(NSView *)content {
     if (!web || !content) return;
     for (NSView *v in [content.subviews copy]) {
         if ([v isKindOfClass:AMNDragOverlay.class]) [v removeFromSuperview];
     }
-    AMNDragOverlay *drag = [[AMNDragOverlay alloc] initWithFrame:content.bounds];
+    NSRect b = content.bounds;
+    CGFloat h = MIN(kDragOverlayH, NSHeight(b));
+    NSRect dragFrame = NSMakeRect(0, MAX(0.0, NSHeight(b) - h), NSWidth(b), h);
+    AMNDragOverlay *drag = [[AMNDragOverlay alloc] initWithFrame:dragFrame];
     drag.web = web;
     drag.wantsLayer = YES;
     drag.layer.backgroundColor = NSColor.clearColor.CGColor;
-    drag.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    drag.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
     [content addSubview:drag positioned:NSWindowAbove relativeTo:web];
     if ([content isKindOfClass:AMNContentView.class])
         ((AMNContentView *)content).dragOverlay = drag;
@@ -2186,20 +2448,19 @@ static void amnArmEscapeMonitor(void) {
     // 壳标志。门户据此隐藏自己那条搜索栏和已经搬到原生工具栏的按钮，
     // 并按库状态决定画不画欢迎 / 找不到库覆盖层。
     [cfg.userContentController addUserScript:[self shellUserScript]];
-    // userContentController 对 handler 是强引用，这里等于 web → cfg → controller → self
-    // 一个环。AppDelegate 本来就活到进程结束（gDelegate 强持有），不额外做弱代理。
-    // 但关窗口要把这一整块拆掉，所以留个引用，detachWebView 里从它上面摘 handler——
-    // 不要去读 _web.configuration，那是一份 copy，靠它摘是靠实现细节。
+    // 用弱代理注册 handler，断开 web → cfg → controller → self 的强引用环；
+    // 同时仍保留 _ucc 以便拆窗时显式摘掉 handler。
     //
     // 注意：handler 注册在 controller 上，WebKit 会把它注入这块 webview 的**每一个
     // frame**，不只主框。库内 .html 现在在 iframe 里带 allow-scripts 跑，那份文档的
     // 脚本同样能摸到 window.webkit.messageHandlers.amn。所以收件那头
     // （didReceiveScriptMessage:）必须自己核 frameInfo.isMainFrame，只认主框。
     _ucc = cfg.userContentController;
-    [_ucc addScriptMessageHandler:self name:@"amn"];
+    [_ucc addScriptMessageHandler:[[AMNWeakScriptHandler alloc] initWithTarget:self] name:@"amn"];
 
     PortalWebView *w = [[PortalWebView alloc] initWithFrame:_win.contentView.bounds
                                               configuration:cfg];
+    w.amnUCC = _ucc;
     w.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     w.navigationDelegate = self;
     w.UIDelegate = self;
@@ -2209,43 +2470,72 @@ static void amnArmEscapeMonitor(void) {
     w.onEscape = ^{ [weakSelf amn:@"escape" args:nil]; };
     [self attachPasteSnap:w];
 
-    [_win.contentView addSubview:w positioned:NSWindowBelow relativeTo:_findBar];
+    if (_findBar && _findBar.superview == _win.contentView) {
+        [_win.contentView addSubview:w positioned:NSWindowBelow relativeTo:_findBar];
+    } else {
+        [_win.contentView addSubview:w];
+    }
     [self installDragOverlayFor:w in:_win.contentView];
-    if (_findBar) [_win.contentView addSubview:_findBar positioned:NSWindowAbove relativeTo:nil];
+    if (_findBar && _findBar.superview == _win.contentView) {
+        [_win.contentView addSubview:_findBar positioned:NSWindowAbove relativeTo:nil];
+    }
     _web = w;
     _loadedOnce = NO;
     _pageReady = NO;
     [self relayout];
     applyThemeToWindow(_win, gAppliedTheme);
+    [self startStateTimerIfNeeded];
     [w loadRequest:[NSURLRequest requestWithURL:_baseURL]];
+}
+
+- (BOOL)isUCCUsedByAnySolo:(WKUserContentController *)ucc {
+    if (!ucc) return NO;
+    for (WKWebView *other in _soloWebs) {
+        if ([other isKindOfClass:PortalWebView.class] && ((PortalWebView *)other).amnUCC == ucc) {
+            return YES;
+        }
+    }
+    return NO;
 }
 
 /// 关窗口时把门户整块拆掉。**不是为了省内存**，是为了不让一个看不见的页面
 /// 继续用 client=portal 把 Agent 的打开队列取走（设计约束 4）。
-/// 顺手把 handler 摘掉，断开 web → cfg → controller → self 那个环。
+/// 顺手把 handler 摘掉并清空空页停掉残留脚本。
 - (void)detachWebView {
     if (!_web) return;
-    [self hideFind:nil];
+    if (_findHostWin == _win) [self hideFind:nil];
     [_web stopLoading];
     _web.navigationDelegate = nil;
     _web.UIDelegate = nil;
     _web.onEscape = nil;
     _web.onPasteSnap = nil;
-    // 独立文稿窗口跟主窗口共用同一个 userContentController（WebKit 要求新窗口用
-    // 传进来的那份 configuration）。主窗口关了但还有独立窗口开着时不能摘 handler，
-    // 摘了那几个窗口的标题和脏点就不再更新。
-    if (!_soloWebs.count) { [_ucc removeScriptMessageHandlerForName:@"amn"]; _ucc = nil; }
+    [_web loadHTMLString:@"" baseURL:nil];
+    // 独立文稿窗口可能跟主窗口共用同一个 userContentController；没有存活窗口共用时再摘 handler。
+    WKUserContentController *oldUCC = _web.amnUCC ?: _ucc;
+    _web.amnUCC = nil;
+    if (oldUCC && ![self isUCCUsedByAnySolo:oldUCC]) {
+        [oldUCC removeScriptMessageHandlerForName:@"amn"];
+        if (oldUCC == _ucc) _ucc = nil;
+    } else if (!_soloWebs.count && _ucc) {
+        [_ucc removeScriptMessageHandlerForName:@"amn"];
+        _ucc = nil;
+    }
     for (NSView *v in [_win.contentView.subviews copy]) {
         if ([v isKindOfClass:AMNDragOverlay.class]) [v removeFromSuperview];
     }
+    if ([_win.contentView isKindOfClass:AMNContentView.class])
+        ((AMNContentView *)_win.contentView).dragOverlay = nil;
     [_web removeFromSuperview];
     _web = nil;
 
     _loadedOnce = NO;
     _pageReady = NO;
-    _state = nil;
-    _stateOK = NO;
     _docURL = nil;
+    if (!_soloWebs.count) {
+        [self stopStateTimer];
+        _state = nil;
+        _stateOK = NO;
+    }
     // _pendingOpens 不清：那是「还没送到的打开请求」，窗口重开后照样要送。
     _suppressSearchEcho = YES;
     _searchField.stringValue = @"";
@@ -2256,14 +2546,32 @@ static void amnArmEscapeMonitor(void) {
     if (_toolbar) [_toolbar validateVisibleItems];
 }
 
-- (void)startTimers {
+- (void)startStateTimerIfNeeded {
+    if (_quitting) return;
+    if (!_web && !_soloWebs.count) return;
     if (!_stateTimer) {
+        __weak typeof(self) weakSelf = self;
         _stateTimer = [NSTimer scheduledTimerWithTimeInterval:kStateTick repeats:YES
                                                         block:^(NSTimer *t) {
-            // 不在前台就别问了，菜单也点不着，省一次 JS 往返
-            if (NSApp.isActive) [self refreshState];
+            typeof(self) me = weakSelf;
+            if (!me) { [t invalidate]; return; }
+            // 不在前台或没有活跃网页时跳过，省掉无谓的跨进程 JS 往返
+            if (!NSApp.isActive || ![me activeWeb]) return;
+            [me refreshState];
         }];
+        _stateTimer.tolerance = 0.5;
     }
+}
+
+- (void)stopStateTimer {
+    if (_stateTimer) {
+        [_stateTimer invalidate];
+        _stateTimer = nil;
+    }
+}
+
+- (void)startTimers {
+    [self startStateTimerIfNeeded];
     // 收件箱撤了，Dock 徽标跟着撤——一个永远消不掉的红点比没有还糟
     NSApp.dockTile.badgeLabel = nil;
 }
@@ -2299,9 +2607,9 @@ static void amnArmEscapeMonitor(void) {
         [a addButtonWithTitle:L(@"退出")];
         NSModalResponse r = [a runModal];
         if (r == NSAlertFirstButtonReturn) {
-            [_svc stop];
+            PortalService *oldSvc = _svc;
             _svc = nil;
-            [self startService];
+            [self restartServiceWithOld:oldSvc];
             return;
         }
         if (r == NSAlertSecondButtonReturn) {
@@ -2412,10 +2720,20 @@ static void amnArmEscapeMonitor(void) {
         return;
     }
     if (n.object != _win && ![_soloWins containsObject:n.object]) return;
-    // 独立文稿窗口：拆掉它那块 webview 就完事。**不摘 amn handler**——
-    // 那是跟主窗口共用的一个，摘了主窗口的标题和脏点就不再更新。
+    // 独立文稿窗口 / 浏览器辅窗：立即清空页面停掉残留脚本/轮询，并清理其独占的 controller。
     if (n.object != _win) {
         NSWindow *win = n.object;
+        if (_findHostWin == win) {
+            _findBar.hidden = YES;
+            _findMsg.stringValue = @"";
+            if (_win.contentView && _findBar) {
+                [_findBar removeFromSuperview];
+                [_win.contentView addSubview:_findBar positioned:NSWindowAbove relativeTo:nil];
+            }
+            _findHostWin = nil;
+            _findHostWeb = nil;
+        }
+        NSMutableArray<WKUserContentController *> *closedUCCs = [NSMutableArray array];
         for (WKWebView *w in [_soloWebs copy]) {
             if (w.window != win) continue;
             [w stopLoading];
@@ -2425,9 +2743,21 @@ static void amnArmEscapeMonitor(void) {
                 PortalWebView *pw = (PortalWebView *)w;
                 pw.onEscape = nil;
                 pw.onPasteSnap = nil;
+                if (pw.amnUCC && ![closedUCCs containsObject:pw.amnUCC]) {
+                    [closedUCCs addObject:pw.amnUCC];
+                }
+                pw.amnUCC = nil;
             }
+            [w loadHTMLString:@"" baseURL:nil];
             [w removeFromSuperview];
             [_soloWebs removeObject:w];
+        }
+        for (WKUserContentController *ucc in closedUCCs) {
+            BOOL usedByMain = (_web != nil && (_web.amnUCC == ucc || _ucc == ucc));
+            if (!usedByMain && ![self isUCCUsedByAnySolo:ucc]) {
+                [ucc removeScriptMessageHandlerForName:@"amn"];
+                if (ucc == _ucc) _ucc = nil;
+            }
         }
         for (NSView *v in [win.contentView.subviews copy]) {
             if ([v isKindOfClass:AMNDragOverlay.class]) [v removeFromSuperview];
@@ -2436,6 +2766,15 @@ static void amnArmEscapeMonitor(void) {
             ((AMNContentView *)win.contentView).dragOverlay = nil;
         win.delegate = nil;
         [_soloWins removeObject:win];
+        if (!_web && !_soloWebs.count) {
+            if (_ucc) {
+                [_ucc removeScriptMessageHandlerForName:@"amn"];
+                _ucc = nil;
+            }
+            [self stopStateTimer];
+            _state = nil;
+            _stateOK = NO;
+        }
         return;
     }
     if (_quitting) return;
@@ -2530,7 +2869,10 @@ static void amnArmEscapeMonitor(void) {
     _toolbar.displayMode = NSToolbarDisplayModeIconOnly;
     _toolbar.allowsUserCustomization = YES;
     _toolbar.autosavesConfiguration = YES;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
     _toolbar.showsBaselineSeparator = NO;
+#pragma clang diagnostic pop
     _toolbar.sizeMode = NSToolbarSizeModeSmall;
 }
 
@@ -2703,25 +3045,49 @@ static void amnArmEscapeMonitor(void) {
     [content addSubview:bar];
 }
 
+- (CGFloat)findBarTopOffsetForWindow:(NSWindow *)win {
+    // 独立阅读窗只有 52px 的顶部拖动带，主窗和完整浏览器辅窗是 42+48=90px 顶栏。
+    return [self isSoloWindow:win] ? 52.0 : kChromeH;
+}
+
 - (void)relayout {
-    NSView *content = _win.contentView;
-    CGFloat h = content.bounds.size.height, w = content.bounds.size.width;
-    CGFloat top = _findBar.hidden ? 0 : kFindBarH;
-    _findBar.frame = NSMakeRect(0, h - kChromeH - kFindBarH, w, kFindBarH);
-    _web.frame = NSMakeRect(0, 0, w, h - top);
+    NSWindow *host = _findHostWin ?: _win;
+    NSView *content = host.contentView;
+    if (content && _findBar && _findBar.superview == content) {
+        CGFloat h = content.bounds.size.height, w = content.bounds.size.width;
+        CGFloat chromeH = [self findBarTopOffsetForWindow:host];
+        _findBar.frame = NSMakeRect(0, MAX(0.0, h - chromeH - kFindBarH), w, kFindBarH);
+    }
+    if (_win.contentView && _web) {
+        _web.frame = _win.contentView.bounds;
+    }
 }
 
 - (void)showFind:(id)s {
+    WKWebView *web = [self activeWeb];
+    NSWindow *host = [self hostWindowFor:web];
+    if (!web || !host || !host.contentView || !_findBar) return;
+    if (_findBar.superview != host.contentView) {
+        [_findBar removeFromSuperview];
+        [host.contentView addSubview:_findBar positioned:NSWindowAbove relativeTo:nil];
+    } else {
+        [host.contentView addSubview:_findBar positioned:NSWindowAbove relativeTo:nil];
+    }
+    _findHostWin = host;
+    _findHostWeb = web;
     _findBar.hidden = NO;
     [self relayout];
-    [_win makeFirstResponder:_findField];
+    [host makeFirstResponder:_findField];
 }
 
 - (void)hideFind:(id)s {
+    NSWindow *host = _findHostWin ?: _win;
+    WKWebView *web = _findHostWeb ?: _web;
     _findBar.hidden = YES;
     _findMsg.stringValue = @"";
+    _findHostWeb = nil;
     [self relayout];
-    [_win makeFirstResponder:_web];
+    if (host && web && web.window == host) [host makeFirstResponder:web];
 }
 
 - (void)findNav:(NSSegmentedControl *)seg { [self findBackwards:(seg.selectedSegment == 0)]; }
@@ -2731,11 +3097,28 @@ static void amnArmEscapeMonitor(void) {
 - (void)findBackwards:(BOOL)back {
     NSString *q = _findField.stringValue;
     if (!q.length) { _findMsg.stringValue = @""; return; }
+    NSWindow *key = NSApp.keyWindow;
+    WKWebView *web = nil;
+    if (!_findBar.hidden && _findHostWeb && _findHostWin && (!key || _findHostWin == key)) {
+        web = _findHostWeb;
+    } else {
+        // 查找栏已隐藏，或用户切到了另一扇窗：改向当前激活窗查找，避免串打到后台旧窗。
+        web = [self activeWeb];
+        NSWindow *host = [self hostWindowFor:web];
+        if (!_findBar.hidden && web && host && host.contentView && host != _findHostWin) {
+            [_findBar removeFromSuperview];
+            [host.contentView addSubview:_findBar positioned:NSWindowAbove relativeTo:nil];
+            _findHostWin = host;
+            _findHostWeb = web;
+            [self relayout];
+        }
+    }
+    if (!web) return;
     WKFindConfiguration *c = [WKFindConfiguration new];
     c.backwards = back;
     c.caseSensitive = NO;
     c.wraps = YES;
-    [_web findString:q withConfiguration:c completionHandler:^(WKFindResult *r) {
+    [web findString:q withConfiguration:c completionHandler:^(WKFindResult *r) {
         // 找不到的两种常见原因：内容在没激活的 pane 里（display:none），或者在 iframe 里
         self->_findMsg.stringValue = r.matchFound ? @"" : L(@"没找到");
     }];
@@ -2743,14 +3126,32 @@ static void amnArmEscapeMonitor(void) {
 
 // MARK: 壳 → 门户
 
-/// 菜单和快捷键打到「当前这块网页」上。辅窗在前台时还走 _web，
-/// 就会在看不见的主窗里新建标签、关错页。
+/// 菜单和快捷键打到「当前这块网页」上。辅窗在前台或主窗已关时绝不落空或打错窗口。
 - (WKWebView *)activeWeb {
     NSWindow *key = NSApp.keyWindow;
-    if (!key || key == _win) return _web;
-    NSUInteger i = [_soloWins indexOfObject:key];
-    if (i != NSNotFound && i < _soloWebs.count) return _soloWebs[i];
-    return _web;
+    if (key == _win) return _web;
+    if (key) {
+        NSUInteger i = [_soloWins indexOfObject:key];
+        if (i != NSNotFound && i < _soloWebs.count) return _soloWebs[i];
+    }
+    NSWindow *mainWin = NSApp.mainWindow;
+    if (mainWin == _win && _web) return _web;
+    if (mainWin) {
+        NSUInteger i = [_soloWins indexOfObject:mainWin];
+        if (i != NSNotFound && i < _soloWebs.count) return _soloWebs[i];
+    }
+    if (_web) return _web;
+    return _soloWebs.lastObject;
+}
+
+/// 当前激活窗口的文档 URL（用于菜单回退与无 AMN 兜底）。
+- (NSURL *)activeDocURL {
+    NSWindow *key = NSApp.keyWindow;
+    if (key && (key == _win || [_soloWins containsObject:key])) {
+        return key.representedURL;
+    }
+    NSWindow *host = [self hostWindowFor:[self activeWeb]];
+    return host.representedURL ?: _docURL;
 }
 
 /// 独立阅读窗：没有标签带，⌘W / Esc 都是关窗口。完整浏览器辅窗不是。
@@ -2797,9 +3198,14 @@ static void amnArmEscapeMonitor(void) {
     WKWebView *web = [self activeWeb];
     if (!web) return;
     if (web == _web && !_loadedOnce) return;
+    __weak typeof(self) weakSelf = self;
     [web evaluateJavaScript:
         @"(function(){try{if(window.AMN&&typeof AMN.state==='function')return AMN.state()}catch(e){}return ''})()"
            completionHandler:^(id r, NSError *e) {
+        typeof(self) me = weakSelf;
+        if (!me) return;
+        // 快速切窗时丢弃旧窗迟到的响应，避免覆写当前窗的菜单状态。
+        if (web != [me activeWeb]) return;
         NSDictionary *d = nil;
         if ([r isKindOfClass:NSDictionary.class]) {
             d = r;                                   // 门户直接返回对象也认
@@ -2808,17 +3214,17 @@ static void amnArmEscapeMonitor(void) {
                         [r dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
             if ([o isKindOfClass:NSDictionary.class]) d = o;
         }
-        self->_state = d;
-        self->_stateOK = (d != nil);
-        [self syncFromState];
+        me->_state = d;
+        me->_stateOK = (d != nil);
+        [me syncFromState];
     }];
 }
 
 - (BOOL)stateFlag:(NSString *)key {
     if (!_stateOK) {
-        // state() 拿不到时一律当假，只有一条例外：hasDoc 可以看 doc 消息。
+        // state() 拿不到时一律当假，只有一条例外：hasDoc 可以看当前窗口的 representedURL / doc 消息。
         // （书签栏那条后门 5.4 撤了：菜单项没了，没人再问 bookmarks。）
-        if ([key isEqualToString:@"hasDoc"]) return _docURL != nil;
+        if ([key isEqualToString:@"hasDoc"]) return [self activeDocURL] != nil;
         return NO;
     }
     id v = _state[key];
@@ -2859,24 +3265,50 @@ static void amnArmEscapeMonitor(void) {
         id theme = m[@"value"];
         id accent = m[@"accent"] ?: @"purple";
         if (!validAppearanceTheme(theme) || !validAppearanceAccent(accent)) return;
+        if (_themeSynced &&
+            [theme isEqualToString:gAppliedTheme] &&
+            [accent isEqualToString:gAppliedAccent]) {
+            return;
+        }
         gAppliedTheme = [theme copy];
         gAppliedAccent = [accent copy];
+        _themeSynced = YES;
         if (!isolatedRun()) {
             NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
             [defaults setObject:gAppliedTheme forKey:kAppearanceThemeKey];
             [defaults setObject:gAppliedAccent forKey:kAppearanceAccentKey];
         }
         applyDockAccent(gAppliedAccent);
-        applyThemeToWindow(_win, gAppliedTheme);
+        // applySeamlessChrome 内部已调用 applyThemeToWindow，不连刷两遍。
         applySeamlessChrome(_win);
         for (NSWindow *window in _soloWins) {
-            applyThemeToWindow(window, gAppliedTheme);
             applySeamlessChrome(window);
         }
         return;
     }
 
-    // 粘贴图文：主窗和独立窗都要回给发件的那块 webview，所以排在分岔之前。
+    // 前端主动推送的菜单状态快照：仅采纳当前激活窗，消除高频轮询空转。
+    if ([type isEqualToString:@"state"]) {
+        if (message.webView != [self activeWeb]) return;
+        id raw = m[@"state"];
+        NSDictionary *d = nil;
+        if ([raw isKindOfClass:NSDictionary.class]) {
+            d = raw;
+        } else if ([raw isKindOfClass:NSString.class] && [(NSString *)raw length]) {
+            id o = [NSJSONSerialization JSONObjectWithData:
+                        [(NSString *)raw dataUsingEncoding:NSUTF8StringEncoding]
+                                                   options:0 error:nil];
+            if ([o isKindOfClass:NSDictionary.class]) d = o;
+        }
+        if (d) {
+            _state = d;
+            _stateOK = YES;
+            [self syncFromState];
+        }
+        return;
+    }
+
+    // 粘贴图文：主窗、浏览器辅窗和独立窗都要回给发件的那块 webview，排在分岔之前。
     if ([type isEqualToString:@"clipPeek"]) {
         [self clipPeek:m from:message.webView];
         return;
@@ -2889,53 +3321,40 @@ static void amnArmEscapeMonitor(void) {
         WKWebView *host = message.webView;
         if ([host isKindOfClass:PortalWebView.class]) {
             PortalWebView *pw = (PortalWebView *)host;
-            pw.dragBands = amnParseRects(m[@"bands"]);
+            NSArray<NSValue *> *bands = amnParseRects(m[@"bands"]);
+            pw.dragBands = bands;
             pw.dragHoles = amnParseRects(m[@"holes"]);
+            CGFloat maxB = 0;
+            for (NSValue *v in bands) {
+                CGFloat b = NSMaxY(v.rectValue);
+                if (b > maxB) maxB = b;
+            }
+            pw.dragMaxBottom = maxB;
+            NSView *content = pw.window.contentView;
+            if ([content isKindOfClass:AMNContentView.class]) {
+                AMNDragOverlay *drag = ((AMNContentView *)content).dragOverlay;
+                if (drag) {
+                    CGFloat wantH = MIN(kDragOverlayMaxH, MAX(kDragOverlayH, ceil(maxB + 8.0)));
+                    CGFloat h = MIN(wantH, NSHeight(content.bounds));
+                    NSRect nf = NSMakeRect(0, MAX(0.0, NSHeight(content.bounds) - h),
+                                           NSWidth(content.bounds), h);
+                    if (!NSEqualRects(drag.frame, nf)) drag.frame = nf;
+                }
+            }
         }
         return;
     }
 
-    // 独立文稿窗口跟主窗口共用同一个 handler，靠发件的那块 webview 分。
-    // 这一岔必须在 ready 之前：ready 会把 Agent 排的「打开这份」冲给发件那一页，
-    // 让独立窗口收了就等于把主窗口的收件吃掉。
-    if (message.webView && message.webView != _web) {
-        [self soloMessage:m from:message.webView];
+    // 以下消息在主窗、浏览器辅窗、独立阅读窗里都需要照常工作，统一在按窗分岔前路由
+    // （仍然全部位于上方 isMainFrame 主框守卫之后）。
+    if ([type isEqualToString:@"confirm"]) {
+        [self showConfirm:m from:message.webView];
         return;
     }
-
-    if ([type isEqualToString:@"ready"]) {
-        _pageReady = YES;
-        [self flushPending];
-        [self refreshState];
+    if ([type isEqualToString:@"menu"]) {
+        [self showContextMenu:m from:message.webView];
         return;
     }
-    if ([type isEqualToString:@"doc"]) {
-        NSString *title = [m[@"title"] isKindOfClass:NSString.class] ? m[@"title"] : nil;
-        NSString *path  = [m[@"path"]  isKindOfClass:NSString.class] ? m[@"path"]  : nil;
-        _win.title = title.length ? title : @"AM·Note";
-        _docURL = path.length ? [NSURL fileURLWithPath:path] : nil;
-        _win.representedURL = _docURL;      // N-4 代理图标：⌘ 点标题看路径、拖标题栏发文件
-        [self refreshState];
-        return;
-    }
-    if ([type isEqualToString:@"dirty"]) {
-        _win.documentEdited = [m[@"on"] boolValue];
-        [self refreshState];
-        return;
-    }
-    if ([type isEqualToString:@"canedit"]) {
-        [self refreshState];
-        return;
-    }
-    if ([type isEqualToString:@"search"]) {
-        NSString *t = [m[@"text"] isKindOfClass:NSString.class] ? m[@"text"] : @"";
-        _suppressSearchEcho = YES;          // 设 stringValue 不触发 controlTextDidChange，这里只是加一道保险
-        _searchField.stringValue = t;
-        _suppressSearchEcho = NO;
-        return;
-    }
-    if ([type isEqualToString:@"confirm"]) { [self showConfirm:m]; return; }
-    if ([type isEqualToString:@"menu"])    { [self showContextMenu:m]; return; }
     if ([type isEqualToString:@"clip"]) {
         NSString *t = [m[@"text"] isKindOfClass:NSString.class] ? m[@"text"] : nil;
         [self copyToPasteboard:t];
@@ -2943,24 +3362,26 @@ static void amnArmEscapeMonitor(void) {
     }
     if ([type isEqualToString:@"share"]) {
         NSString *p = [m[@"path"] isKindOfClass:NSString.class] ? m[@"path"] : nil;
-        [self sharePath:p];
+        [self sharePath:p from:message.webView];
         return;
     }
-
+    if ([type isEqualToString:@"canedit"]) {
+        if (message.webView == [self activeWeb]) [self refreshState];
+        return;
+    }
     // ── 5.4 新增（impl-brief §3）。这几条都不回执：换库/新建库最后是整页重载，
-    // 新的一轮注入就是答复；其余三条要么开系统面板，要么只写一个 defaults。
+    // 新的一轮注入就是答复；其余要么开系统面板，要么只写一个 defaults。
     if ([type isEqualToString:@"chooseVault"]) { [self mChooseVault:nil]; return; }
     if ([type isEqualToString:@"createVault"]) {
         NSString *path = [m[@"path"] isKindOfClass:NSString.class] ? m[@"path"] : nil;
         [self createVaultAtPath:path];
         return;
     }
-    // 5.7 多笔记本（契约 §6.7）。这两条也不回执：路径直接回调 AMN.addNotebooks /
-    // AMN.relocateNotebook，页面拿到之后自己去 POST /__notebooks，答复是那一趟的响应。
-    if ([type isEqualToString:@"addVault"]) { [self mAddVault:nil]; return; }
+    // 5.7 多笔记本（契约 §6.7）。路径直接回调给发件窗（或主窗）的 AMN.addNotebooks / relocateNotebook。
+    if ([type isEqualToString:@"addVault"]) { [self addVaultFrom:message.webView]; return; }
     if ([type isEqualToString:@"relocateVault"]) {
         NSString *nbid = [m[@"id"] isKindOfClass:NSString.class] ? m[@"id"] : nil;
-        [self relocateVault:nbid];
+        [self relocateVault:nbid from:message.webView];
         return;
     }
     if ([type isEqualToString:@"checkUpdate"]) { [self mCheckUpdate:nil]; return; }
@@ -2982,8 +3403,53 @@ static void amnArmEscapeMonitor(void) {
             activateFileViewerSelectingURLs:@[[NSURL fileURLWithPath:root]]];
         return;
     }
+    if ([type isEqualToString:@"reveal"]) {
+        NSString *p = [m[@"path"] isKindOfClass:NSString.class] ? m[@"path"] : nil;
+        NSURL *u = p.length ? [NSURL fileURLWithPath:p]
+                            : ([self hostWindowFor:message.webView].representedURL ?: _docURL);
+        if (u && [NSFileManager.defaultManager fileExistsAtPath:u.path]) {
+            [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[u]];
+        }
+        return;
+    }
     // 5.5：网页设置里改界面语言。页面发之前会先把正在编辑的内容落盘（saveBeforeLeave）。
     if ([type isEqualToString:@"setLanguage"]) { [self applyLanguage:m[@"lang"]]; return; }
+
+    // 独立文稿窗口和浏览器辅窗跟主窗口共用同一个 handler，靠发件的那块 webview 分。
+    // 这一岔必须在 ready 之前：ready 会把 Agent 排的「打开这份」冲给发件那一页，
+    // 让辅窗或独立窗口收了就等于把主窗口的收件吃掉。
+    if (message.webView && message.webView != _web) {
+        [self soloMessage:m from:message.webView];
+        return;
+    }
+
+    if ([type isEqualToString:@"ready"]) {
+        _pageReady = YES;
+        [self flushPending];
+        [self refreshState];
+        return;
+    }
+    if ([type isEqualToString:@"doc"]) {
+        NSString *title = [m[@"title"] isKindOfClass:NSString.class] ? m[@"title"] : nil;
+        NSString *path  = [m[@"path"]  isKindOfClass:NSString.class] ? m[@"path"]  : nil;
+        _win.title = title.length ? title : @"AM·Note";
+        _docURL = path.length ? [NSURL fileURLWithPath:path] : nil;
+        _win.representedURL = _docURL;      // N-4 代理图标：⌘ 点标题看路径、拖标题栏发文件
+        if (message.webView == [self activeWeb]) [self refreshState];
+        return;
+    }
+    if ([type isEqualToString:@"dirty"]) {
+        _win.documentEdited = [m[@"on"] boolValue];
+        if (message.webView == [self activeWeb]) [self refreshState];
+        return;
+    }
+    if ([type isEqualToString:@"search"]) {
+        NSString *t = [m[@"text"] isKindOfClass:NSString.class] ? m[@"text"] : @"";
+        _suppressSearchEcho = YES;          // 设 stringValue 不触发 controlTextDidChange，这里只是加一道保险
+        _searchField.stringValue = t;
+        _suppressSearchEcho = NO;
+        return;
+    }
 }
 
 // MARK: 5.5 界面语言
@@ -3030,7 +3496,11 @@ static void amnArmEscapeMonitor(void) {
         [cc addUserScript:us];
     };
     refresh(_ucc);
-    for (WKWebView *w in _soloWebs) refresh(w.configuration.userContentController);
+    for (WKWebView *w in _soloWebs) {
+        WKUserContentController *wucc = [w isKindOfClass:PortalWebView.class]
+            ? ((PortalWebView *)w).amnUCC : nil;
+        refresh(wucc ?: w.configuration.userContentController);
+    }
 
     /* 重载之前先让每块 webview 把正在编辑的字落盘。主窗在网页的 setLang 里已经存过
        一遍，可独立窗（⌥⌘O）不知道有人在换语言，它只有 pagehide 那条 keepalive，而
@@ -3050,16 +3520,24 @@ static void amnArmEscapeMonitor(void) {
 }
 
 /// 查找栏没有单独的「换文字」入口（分段控件的图标描述、「完成」按钮都是建的时候定死的），
-/// 整条拆掉重建最省事。可见状态和已经打进去的搜索词留着。
+/// 整条拆掉重建最省事。可见状态、宿主窗口和已经打进去的搜索词留着。
 - (void)rebuildFindBar {
     if (!_findBar || !_win.contentView) return;
     BOOL visible = !_findBar.hidden;
+    NSWindow *host = _findHostWin ?: _win;
+    WKWebView *hostWeb = _findHostWeb;
     NSString *q = _findField.stringValue ?: @"";
     [_findBar removeFromSuperview];
     _findBar = nil;
     _findField = nil;
     _findMsg = nil;
-    [self buildFindBar];              // 重新 addSubview，落在 webview 上面，层级还是对的
+    [self buildFindBar];              // 先挂进 _win，必要时再搬回当前宿主窗口
+    if (host && host != _win && host.contentView) {
+        [_findBar removeFromSuperview];
+        [host.contentView addSubview:_findBar positioned:NSWindowAbove relativeTo:nil];
+    }
+    _findHostWin = host;
+    _findHostWeb = hostWeb;
     _findField.stringValue = q;
     _findBar.hidden = !visible;
     [self relayout];
@@ -3115,7 +3593,7 @@ static NSData *AMNPngFromImageData(NSData *data) {
     return [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
 }
 
-static NSString *AMNClipDir(void) {
+static NSString *AMNClipRootDir(void) {
     static NSString *dir;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -3125,23 +3603,44 @@ static NSString *AMNClipDir(void) {
     return dir;
 }
 
+static unsigned long long gClipBatchSeq = 0;
 static int gClipSeq = 0;
+static NSString *gClipBatchDir = nil;
+static NSMutableArray<NSString *> *gClipBatches = nil;
 
-static void AMNResetClipDir(void) {
-    NSString *dir = AMNClipDir();
+static void AMNBeginClipBatch(void) {
     NSFileManager *fm = NSFileManager.defaultManager;
-    [fm removeItemAtPath:dir error:nil];
-    [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *batch = [AMNClipRootDir() stringByAppendingPathComponent:
+                       [NSString stringWithFormat:@"b%06llu", ++gClipBatchSeq]];
+    [fm createDirectoryAtPath:batch withIntermediateDirectories:YES attributes:nil error:nil];
+    gClipBatchDir = batch;
     gClipSeq = 0;
+    if (!gClipBatches) gClipBatches = [NSMutableArray array];
+    [gClipBatches addObject:batch];
+    // 保留最近 3 批，清理更早批次，防止连拍或双窗粘贴互相删掉临时图
+    while (gClipBatches.count > 3) {
+        NSString *old = gClipBatches.firstObject;
+        [gClipBatches removeObjectAtIndex:0];
+        [fm removeItemAtPath:old error:nil];
+    }
+}
+
+static void AMNCleanupClipDir(void) {
+    if (gClipBatches.count || gClipBatchDir.length) {
+        [NSFileManager.defaultManager removeItemAtPath:AMNClipRootDir() error:nil];
+        [gClipBatches removeAllObjects];
+        gClipBatchDir = nil;
+    }
 }
 
 static NSString *AMNWriteClipImg(NSData *data) {
     if (!data.length || data.length > 12u * 1000u * 1000u) return nil;
     NSData *out = AMNPngFromImageData(data);
     if (!out.length || out.length > 12u * 1000u * 1000u) return nil;
+    if (!gClipBatchDir.length) AMNBeginClipBatch();
     NSString *kind = AMNImgKind(out) ?: @"png";
     NSString *name = [NSString stringWithFormat:@"%03d.%@", ++gClipSeq, kind];
-    NSString *path = [AMNClipDir() stringByAppendingPathComponent:name];
+    NSString *path = [gClipBatchDir stringByAppendingPathComponent:name];
     if (![out writeToFile:path atomically:YES]) return nil;
     return path;
 }
@@ -3200,7 +3699,7 @@ static NSString *AMNRewriteDataURIs(NSString *html, NSMutableArray *outFiles) {
 
 - (NSDictionary *)clipboardRich {
     NSPasteboard *pb = NSPasteboard.generalPasteboard;
-    AMNResetClipDir();
+    AMNBeginClipBatch();
     NSString *html = [pb stringForType:NSPasteboardTypeHTML] ?: @"";
     NSString *text = [pb stringForType:NSPasteboardTypeString] ?: @"";
     NSMutableArray *dataFiles = [NSMutableArray array];
@@ -3277,7 +3776,9 @@ static NSString *AMNRewriteDataURIs(NSString *html, NSMutableArray *outFiles) {
 
 // MARK: X-20 确认框
 
-- (void)showConfirm:(NSDictionary *)m {
+- (void)showConfirm:(NSDictionary *)m from:(WKWebView *)web {
+    WKWebView *targetWeb = web ?: [self activeWeb];
+    NSWindow *host = [self hostWindowFor:targetWeb];
     NSAlert *a = [NSAlert new];
     a.messageText = [m[@"title"] isKindOfClass:NSString.class] ? m[@"title"] : L(@"确认");
     a.informativeText = [m[@"body"] isKindOfClass:NSString.class] ? m[@"body"] : @"";
@@ -3299,19 +3800,26 @@ static NSString *AMNRewriteDataURIs(NSString *html, NSMutableArray *outFiles) {
     }
 
     id rid = m[@"id"];
-    [a beginSheetModalForWindow:_win completionHandler:^(NSModalResponse r) {
-        NSInteger idx = r - NSAlertFirstButtonReturn;
-        [self amn:@"confirmReply" args:@[ rid ?: NSNull.null, @(idx) ]];
-    }];
+    __weak WKWebView *weakWeb = targetWeb;
+    if (host) {
+        [a beginSheetModalForWindow:host completionHandler:^(NSModalResponse r) {
+            NSInteger idx = r - NSAlertFirstButtonReturn;
+            [self amnOn:weakWeb fn:@"confirmReply" args:@[ rid ?: NSNull.null, @(idx) ]];
+        }];
+    } else {
+        NSInteger idx = [a runModal] - NSAlertFirstButtonReturn;
+        [self amnOn:weakWeb fn:@"confirmReply" args:@[ rid ?: NSNull.null, @(idx) ]];
+    }
 }
 
 // MARK: X-6 右键菜单
 
-- (void)showContextMenu:(NSDictionary *)m {
+- (void)showContextMenu:(NSDictionary *)m from:(WKWebView *)web {
+    WKWebView *targetWeb = web ?: [self activeWeb];
     NSArray *items = [m[@"items"] isKindOfClass:NSArray.class] ? m[@"items"] : nil;
     id rid = m[@"id"];
-    if (!items.count || !_web) {
-        [self amn:@"menuPick" args:@[ rid ?: NSNull.null, NSNull.null ]];
+    if (!items.count || !targetWeb) {
+        [self amnOn:targetWeb fn:@"menuPick" args:@[ rid ?: NSNull.null, NSNull.null ]];
         return;
     }
 
@@ -3335,42 +3843,51 @@ static NSString *AMNRewriteDataURIs(NSString *html, NSMutableArray *outFiles) {
     // y 只有在视图不是 flipped（原点在左下）时才需要翻过来 —— WKWebView 在本机
     // 是 flipped 的，无条件翻会把菜单弹到上下镜像的位置，所以按 isFlipped 判。
     CGFloat zoom = 1.0;
-    if (@available(macOS 14.0, *)) { zoom = _web.pageZoom > 0 ? _web.pageZoom : 1.0; }
+    if (@available(macOS 14.0, *)) { zoom = targetWeb.pageZoom > 0 ? targetWeb.pageZoom : 1.0; }
     CGFloat x = [m[@"x"] doubleValue] * zoom;
     CGFloat y = [m[@"y"] doubleValue] * zoom;
-    CGFloat yy = _web.isFlipped ? y : _web.bounds.size.height - y;
+    CGFloat yy = targetWeb.isFlipped ? y : targetWeb.bounds.size.height - y;
     NSPoint pt = NSMakePoint(x, yy);
 
     _ctxMenuId = rid;
-    [menu popUpMenuPositioningItem:nil atLocation:pt inView:_web];
+    _ctxMenuWeb = targetWeb;
+    [menu popUpMenuPositioningItem:nil atLocation:pt inView:targetWeb];
 
     // 选中的那条会在 ctxPick: 里把 _ctxMenuId 清掉。等一拍再看，还在就是取消了。
     // 等这一拍是因为 NSMenu 的 action 不保证在 popUp 返回之前送达。
     id mid = rid;
+    __weak WKWebView *weakWeb = targetWeb;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         if (self->_ctxMenuId && [self->_ctxMenuId isEqual:mid]) {
             self->_ctxMenuId = nil;
-            [self amn:@"menuPick" args:@[ mid ?: NSNull.null, NSNull.null ]];
+            self->_ctxMenuWeb = nil;
+            [self amnOn:weakWeb fn:@"menuPick" args:@[ mid ?: NSNull.null, NSNull.null ]];
         }
     });
 }
 
 - (void)ctxPick:(NSMenuItem *)mi {
     id mid = _ctxMenuId;
+    WKWebView *web = _ctxMenuWeb;
     _ctxMenuId = nil;
-    [self amn:@"menuPick" args:@[ mid ?: NSNull.null, mi.representedObject ?: NSNull.null ]];
+    _ctxMenuWeb = nil;
+    [self amnOn:(web ?: [self activeWeb])
+             fn:@"menuPick"
+           args:@[ mid ?: NSNull.null, mi.representedObject ?: NSNull.null ]];
 }
 
 // MARK: 分享
 
-- (void)sharePath:(NSString *)path {
-    NSURL *u = path.length ? [NSURL fileURLWithPath:path] : _docURL;
+- (void)sharePath:(NSString *)path from:(WKWebView *)web {
+    NSWindow *host = web ? [self hostWindowFor:web] : (NSApp.keyWindow ?: _win);
+    NSURL *fallbackURL = (host && host.representedURL) ? host.representedURL : [self activeDocURL];
+    NSURL *u = path.length ? [NSURL fileURLWithPath:path] : fallbackURL;
     if (!u) return;
     NSSharingServicePicker *p = [[NSSharingServicePicker alloc] initWithItems:@[ u ]];
-    // 锚在当前那个窗口上。独立文稿窗口里点分享，浮层不该跳到主窗口去
-    NSWindow *host = NSApp.keyWindow ?: _win;
+    // 锚在发件或当前那个窗口上。独立文稿窗口里点分享，浮层不该跳到主窗口去
     NSView *anchor = host.contentView;
+    if (!anchor) return;
     // 锚点落在窗口顶部靠右。工具栏那颗分享 20260829 撤了（设计约束 5），
     // 现在门户里点的分享、文件菜单里点的分享，走的都是这一条。
     NSRect r = NSMakeRect(NSMaxX(anchor.bounds) - 120, NSMaxY(anchor.bounds) - 1, 1, 1);
@@ -3671,9 +4188,9 @@ static NSString *AMNRewriteDataURIs(NSString *html, NSMutableArray *outFiles) {
         item.title = closeWin ? L(@"关闭窗口") : L(@"关闭标签");
         return (key != nil);
     }
-    // 独立窗口在前台时灰掉：它自己就是一个独立窗口，再开一个还是同一份
+    // 独立阅读窗口在前台时灰掉：它自己就是一个独立窗口，再开一个还是同一份；浏览器辅窗仍可用
     if (a == @selector(mPopoutWindow:))
-        return [self stateFlag:@"hasDoc"] && (NSApp.keyWindow == _win || NSApp.keyWindow == nil);
+        return [self stateFlag:@"hasDoc"] && ![self isSoloWindow:NSApp.keyWindow];
     if (a == @selector(mReveal:))   return [self stateFlag:@"hasDoc"];
     if (a == @selector(mShare:))    return [self stateFlag:@"hasDoc"];
     // 老门户没有 canTrash 这个键，stateFlag: 返回 NO，⌘⌫ 就一路放行给网页——
@@ -3701,8 +4218,10 @@ static NSString *AMNRewriteDataURIs(NSString *html, NSMutableArray *outFiles) {
         return _stateOK;
     }
     if (a == @selector(mPrint:) || a == @selector(reloadPortal:) ||
-        a == @selector(zoomIn:) || a == @selector(zoomOut:) || a == @selector(zoomReset:)) {
-        return _web != nil && _loadedOnce;
+        a == @selector(zoomIn:) || a == @selector(zoomOut:) || a == @selector(zoomReset:) ||
+        a == @selector(showFind:)) {
+        WKWebView *web = [self activeWeb];
+        return web != nil && (web != _web || _loadedOnce);
     }
     // 添加笔记本要把路径交给页面去 POST /__notebooks，服务没起来时点了没用，先灰着。
     if (a == @selector(mAddVault:) ||
@@ -3727,10 +4246,11 @@ static NSString *AMNRewriteDataURIs(NSString *html, NSMutableArray *outFiles) {
 /// 绕回上面 createWebViewWithConfiguration: 那一支。
 - (void)mPopoutWindow:(id)s { [self amn:@"popoutWindow" args:nil]; }
 
-/// 门户没导出 AMN 时，这一条壳自己也能做——路径在 doc 消息里已经拿到了
+/// 门户没导出 AMN 时，这一条壳自己也能做——路径在当前窗口 representedURL / doc 消息里已经拿到了
 - (void)mReveal:(id)s {
-    if (!_stateOK && _docURL) {
-        [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[_docURL]];
+    NSURL *u = [self activeDocURL];
+    if (!_stateOK && u) {
+        [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[u]];
         return;
     }
     [self amn:@"reveal" args:nil];
@@ -3766,42 +4286,58 @@ static NSString *AMNRewriteDataURIs(NSString *html, NSMutableArray *outFiles) {
 - (void)mBack:(id)s      { [self amn:@"back" args:nil]; }
 - (void)mForward:(id)s   { [self amn:@"forward" args:nil]; }
 - (void)mEnterEdit:(id)s  { [self amn:@"enterEdit" args:nil]; }
-/// 分享。门户没导出 AMN 时壳自己也能做——路径在 doc 消息里已经拿到了。
-- (void)mShare:(id)s     { [self sharePath:nil]; }
+/// 分享。门户没导出 AMN 时壳自己也能做——路径在当前窗口 representedURL / doc 消息里已经拿到了。
+- (void)mShare:(id)s     { [self sharePath:nil from:[self activeWeb]]; }
 /// 移到废纸篓。壳不自己搬文件：搬哪一份、搬完关哪几个标签、撤销那颗按钮，
 /// 全在门户里，壳只转发一下。门户那边不弹确认框，废纸篓本身就是后悔药。
 - (void)mTrash:(id)s     { [self amn:@"trashDoc" args:nil]; }
 /// 拷贝路径：门户把路径交给壳，壳写 NSPasteboard（见 copyToPasteboard: 上面那段）。
-/// 门户没导出 AMN 时壳自己也能做——路径在 doc 消息里已经拿到了。
+/// 门户没导出 AMN 时壳自己也能做——路径在当前窗口 representedURL / doc 消息里已经拿到了。
 - (void)mCopyPath:(id)s {
-    if (!_stateOK && _docURL) { [self copyToPasteboard:_docURL.absoluteString]; return; }
+    NSURL *u = [self activeDocURL];
+    if (!_stateOK && u) { [self copyToPasteboard:u.absoluteString]; return; }
     [self amn:@"copyPath" args:nil];
 }
 
 // MARK: 菜单动作 · 原生
 
 - (void)mPrint:(id)s {
-    if (!_web) return;
+    WKWebView *web = [self activeWeb];
+    if (!web) return;
     if (@available(macOS 11.0, *)) {
-        NSPrintOperation *op = [_web printOperationWithPrintInfo:NSPrintInfo.sharedPrintInfo];
+        NSPrintOperation *op = [web printOperationWithPrintInfo:NSPrintInfo.sharedPrintInfo];
         op.showsPrintPanel = YES;
-        op.view.frame = _web.bounds;
-        [op runOperationModalForWindow:_win delegate:nil didRunSelector:NULL contextInfo:NULL];
+        op.view.frame = web.bounds;
+        NSWindow *host = [self hostWindowFor:web];
+        [op runOperationModalForWindow:host delegate:nil didRunSelector:NULL contextInfo:NULL];
     }
 }
 
-- (void)reloadPortal:(id)s { [_web reload]; }
+- (void)reloadPortal:(id)s { [[self activeWeb] reload]; }
 
-- (void)zoomIn:(id)s  { if (@available(macOS 14.0, *)) _web.pageZoom = MIN(_web.pageZoom + 0.1, 3.0); }
-- (void)zoomOut:(id)s { if (@available(macOS 14.0, *)) _web.pageZoom = MAX(_web.pageZoom - 0.1, 0.5); }
-- (void)zoomReset:(id)s { if (@available(macOS 14.0, *)) _web.pageZoom = 1.0; }
+- (void)zoomIn:(id)s {
+    WKWebView *web = [self activeWeb];
+    if (!web) return;
+    if (@available(macOS 14.0, *)) web.pageZoom = MIN(web.pageZoom + 0.1, 3.0);
+}
+- (void)zoomOut:(id)s {
+    WKWebView *web = [self activeWeb];
+    if (!web) return;
+    if (@available(macOS 14.0, *)) web.pageZoom = MAX(web.pageZoom - 0.1, 0.5);
+}
+- (void)zoomReset:(id)s {
+    WKWebView *web = [self activeWeb];
+    if (!web) return;
+    if (@available(macOS 14.0, *)) web.pageZoom = 1.0;
+}
 
 /// 重扫全库一律交给门户（AMN.rescan 自己带着口令发 POST）。
 /// **壳这边不再直接打 /__rescan**：改版后那条路由是 POST ＋ X-AMN-Token 门禁，
 /// 而 token 只注进页面、壳手上没有，照老样子 GET 过去只会换回一个 405。
 /// 从状态栏菜单点、而窗口正关着的时候：先把窗口开回来，等门户就绪了再补发这一次。
 - (void)rescan:(id)s {
-    if (_web && _loadedOnce) { [self amn:@"rescan" args:nil]; return; }
+    WKWebView *web = [self activeWeb];
+    if (web && (web != _web || _loadedOnce)) { [self amnOn:web fn:@"rescan" args:nil]; return; }
     if (_svc.port <= 0) return;
     _pendingRescan = YES;
     [self openMainWindow];
@@ -4621,6 +5157,7 @@ static BOOL isBenignNavError(NSError *e) {
 
     NSWindow *win = [[AMNWindow alloc] initWithContentRect:NSMakeRect(0, 0, ww, hh)
                                                 styleMask:(NSWindowStyleMaskTitled |
+                                                           NSWindowStyleMaskFullSizeContentView |
                                                            NSWindowStyleMaskClosable |
                                                            NSWindowStyleMaskMiniaturizable |
                                                            NSWindowStyleMaskResizable)
@@ -4628,6 +5165,8 @@ static BOOL isBenignNavError(NSError *e) {
                                                     defer:NO];
     win.title = @"AM·Note";
     win.identifier = @"amn.solo";          // ⌘W / Esc 靠这个跟浏览器辅窗分开
+    win.titlebarAppearsTransparent = YES;
+    win.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
     win.minSize = NSMakeSize(kSoloMinW, kSoloMinH);
     win.releasedWhenClosed = NO;          // 关掉的清理走 windowWillClose:
     win.delegate = self;
@@ -4641,27 +5180,44 @@ static BOOL isBenignNavError(NSError *e) {
                         : NSZeroPoint;
     if (NSEqualPoints(from, NSZeroPoint)) [win center]; else [win cascadeTopLeftFromPoint:from];
 
-    // amn 通道多半跟着 opener 的 controller 一起带过来了；万一没有就补一次。
+    // amn 通道多半跟着 opener 的 controller 一起带过来了；万一没有就用弱代理补一次。
     // 同名重复注册会抛 NSInvalidArgumentException，所以包一层——抛了正说明已经有了。
-    @try { [cfg.userContentController addScriptMessageHandler:self name:@"amn"]; }
-    @catch (NSException *e) { }
+    @try {
+        [cfg.userContentController addScriptMessageHandler:[[AMNWeakScriptHandler alloc] initWithTarget:self]
+                                                      name:@"amn"];
+    } @catch (NSException *e) { }
 
     PortalWebView *web = [[PortalWebView alloc] initWithFrame:content.bounds configuration:cfg];
+    web.amnUCC = cfg.userContentController;
     web.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     web.navigationDelegate = self;
     web.UIDelegate = self;
     web.allowsBackForwardNavigationGestures = NO;
     if (@available(macOS 13.3, *)) { web.inspectable = YES; }
     __weak NSWindow *weakWin = win;
-    // 独立窗口里 Esc 没有别的语义（没有列表可退回、没有面板可关），就是关掉它
-    web.onEscape = ^{ [weakWin performClose:nil]; };
+    __weak PortalWebView *weakWeb = web;
+    // 先把 Esc 交给网页自己的浮层 / 专注 / 编辑链；仅当网页未消费时才关闭独立阅读窗。
+    web.onEscape = ^{
+        PortalWebView *pw = weakWeb;
+        NSWindow *w = weakWin;
+        if (!w) return;
+        if (!pw) { [w performClose:nil]; return; }
+        [pw evaluateJavaScript:
+            @"(function(){try{if(window.AMN&&typeof AMN.escape==='function')return !!AMN.escape();}catch(e){}return false;})()"
+             completionHandler:^(id r, NSError *e) {
+            if (![r boolValue]) [w performClose:nil];
+        }];
+    };
     [self attachPasteSnap:web];
 
     [content addSubview:web];
     // 顶上空白的拖动主要走 sendEvent:。这一层是备用：点击没被标题栏接住、落到网页上时仍能拖。
     [self installDragOverlayFor:web in:content];
+    // 建窗即同步主题与无边框样式，彻底消除深色闪白和首次 theme 消息时的标题栏高度跳变。
+    applySeamlessChrome(win);
     [_soloWebs addObject:web];
     [_soloWins addObject:win];
+    [self startStateTimerIfNeeded];
     [win makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
     return web;
@@ -4697,16 +5253,18 @@ static BOOL isBenignNavError(NSError *e) {
     AMNContentView *content = [[AMNContentView alloc] initWithFrame:NSMakeRect(0, 0, ww, hh)];
     content.wantsLayer = YES;
     win.contentView = content;
-    applySeamlessChrome(win);
 
     NSPoint from = _win ? NSMakePoint(NSMinX(_win.frame) + 34, NSMaxY(_win.frame) - 34)
                         : NSZeroPoint;
     if (NSEqualPoints(from, NSZeroPoint)) [win center]; else [win cascadeTopLeftFromPoint:from];
 
-    @try { [cfg.userContentController addScriptMessageHandler:self name:@"amn"]; }
-    @catch (NSException *e) { }
+    @try {
+        [cfg.userContentController addScriptMessageHandler:[[AMNWeakScriptHandler alloc] initWithTarget:self]
+                                                      name:@"amn"];
+    } @catch (NSException *e) { }
 
     PortalWebView *web = [[PortalWebView alloc] initWithFrame:content.bounds configuration:cfg];
+    web.amnUCC = cfg.userContentController;
     web.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     web.navigationDelegate = self;
     web.UIDelegate = self;
@@ -4719,39 +5277,40 @@ static BOOL isBenignNavError(NSError *e) {
 
     [content addSubview:web];
     [self installDragOverlayFor:web in:content];
+    // 在 web 挂载后再刷主题与垫色，保证 underPageBackgroundColor 同步生效不闪白。
+    applySeamlessChrome(win);
     [_soloWebs addObject:web];
     [_soloWins addObject:win];
+    [self startStateTimerIfNeeded];
     [win makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
     return web;
 }
 
-/// 独立窗和浏览器辅窗发来的消息。ready 故意不走——那条会把主窗口排的「打开这份」
-/// 冲给发件页，辅窗收了就等于把主窗口的收件吃掉。theme / doc / dirty 仍按发件窗更新。
+/// 独立窗和浏览器辅窗发来的窗口专属消息（通用消息已在分岔前统一处理）。
+/// ready 故意不触发 flushPending——那条会把主窗口排的「打开这份」冲给发件页，
+/// 辅窗收了就等于把主窗口的收件吃掉。doc / dirty 仍按发件窗更新。
 - (void)soloMessage:(NSDictionary *)m from:(WKWebView *)web {
     NSString *type = [m[@"type"] isKindOfClass:NSString.class] ? m[@"type"] : nil;
     NSWindow *win = web.window;
     if (!type.length || !win) return;
+    if ([type isEqualToString:@"ready"]) {
+        if (web == [self activeWeb]) [self refreshState];
+        return;
+    }
     if ([type isEqualToString:@"doc"]) {
         NSString *title = [m[@"title"] isKindOfClass:NSString.class] ? m[@"title"] : nil;
         NSString *path  = [m[@"path"]  isKindOfClass:NSString.class] ? m[@"path"]  : nil;
         win.title = title.length ? title : @"AM·Note";
         win.representedURL = path.length ? [NSURL fileURLWithPath:path] : nil;   // 代理图标照样能拖
+        if (web == [self activeWeb]) [self refreshState];
         return;
     }
-    if ([type isEqualToString:@"dirty"]) { win.documentEdited = [m[@"on"] boolValue]; return; }
-    if ([type isEqualToString:@"clip"]) {
-        NSString *t = [m[@"text"] isKindOfClass:NSString.class] ? m[@"text"] : nil;
-        [self copyToPasteboard:t];
+    if ([type isEqualToString:@"dirty"]) {
+        win.documentEdited = [m[@"on"] boolValue];
+        if (web == [self activeWeb]) [self refreshState];
         return;
     }
-    if ([type isEqualToString:@"share"]) {
-        NSString *p = [m[@"path"] isKindOfClass:NSString.class] ? m[@"path"] : nil;
-        [self sharePath:p];
-        return;
-    }
-    // 设置面板在独立窗 / 浏览器辅窗里也开得出来，换语言这条要一样认。
-    if ([type isEqualToString:@"setLanguage"]) { [self applyLanguage:m[@"lang"]]; return; }
 }
 
 /// 弹框贴在发消息的那个窗口上。独立文稿窗口里的确认框跑去主窗口，
@@ -4902,47 +5461,93 @@ static BOOL isBenignNavError(NSError *e) {
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)s { return NO; }
 
 /// 门户的 beforeunload 在 WKWebView 里是被忽略的，所以未保存改动这道拦必须在原生这边做。
-/// 新门户看 AMN.state().dirty，老门户退回 TABS.some(dirty)。
+/// 检查全部存活窗口（主窗、浏览器辅窗、独立阅读窗）：先同步快判各窗 documentEdited，
+/// 再异步询问全部存活 webview 的 AMN.state().dirty / TABS.some(dirty)，并保留 2.5 秒总超时兜底。
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
     if (_installingUpdate) return NSTerminateNow;
+    BOOL mainLoaded = (_web != nil && _loadedOnce);
     BOOL soloDirty = NO;
     for (NSWindow *w in _soloWins) if (w.documentEdited) { soloDirty = YES; break; }
-    if (soloDirty) {
+    BOOL mainDirty = mainLoaded && _win.documentEdited;
+    if (mainDirty || soloDirty) {
         NSAlert *a = [NSAlert new];
         a.alertStyle = NSAlertStyleWarning;
         a.messageText = L(@"有改动还没保存");
-        a.informativeText = L(@"独立窗口里正在编辑的稿子有未保存的改动，现在退出会丢掉。");
+        a.informativeText = mainDirty
+            ? L(@"门户里正在编辑的稿子有未保存的改动，现在退出会丢掉。")
+            : L(@"独立窗口里正在编辑的稿子有未保存的改动，现在退出会丢掉。");
         [a addButtonWithTitle:L(@"回去保存")];
         NSButton *quit = [a addButtonWithTitle:L(@"直接退出")];
         if (@available(macOS 11.0, *)) { quit.hasDestructiveAction = YES; }
-        if ([a runModal] != NSAlertSecondButtonReturn) return NSTerminateCancel;
+        return ([a runModal] == NSAlertSecondButtonReturn) ? NSTerminateNow : NSTerminateCancel;
     }
-    if (!_web || !_loadedOnce) return NSTerminateNow;
-    [_web evaluateJavaScript:
+
+    NSMutableArray<WKWebView *> *liveWebs = [NSMutableArray array];
+    if (mainLoaded) [liveWebs addObject:_web];
+    for (WKWebView *w in _soloWebs) {
+        if (w.window) [liveWebs addObject:w];
+    }
+    if (!liveWebs.count) return NSTerminateNow;
+
+    __block BOOL replied = NO;
+    __block NSInteger remaining = (NSInteger)liveWebs.count;
+    void (^replyOnce)(BOOL) = ^(BOOL allow) {
+        if (replied) return;
+        replied = YES;
+        [NSApp replyToApplicationShouldTerminate:allow];
+    };
+    // 任意 WebContent 挂死时 2.5 秒总超时兜底放行，防止应用无法退出。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        replyOnce(YES);
+    });
+    NSString *dirtyJS =
         @"(function(){"
          "try{if(window.AMN&&typeof AMN.state==='function'){var s=AMN.state();"
          "if(typeof s==='string')s=JSON.parse(s);if(s&&typeof s.dirty!=='undefined')return s.dirty?1:0}}catch(e){}"
          "try{return (typeof TABS!=='undefined'&&typeof dirty==='function'&&TABS.some(dirty))?1:0}catch(e){}"
-         "return 0})()"
-           completionHandler:^(id r, NSError *e) {
-        BOOL dirty = [r respondsToSelector:@selector(integerValue)] && [r integerValue] == 1;
-        if (!dirty) { [NSApp replyToApplicationShouldTerminate:YES]; return; }
-        NSAlert *a = [NSAlert new];
-        a.alertStyle = NSAlertStyleWarning;
-        a.messageText = L(@"有改动还没保存");
-        a.informativeText = L(@"门户里正在编辑的稿子有未保存的改动，现在退出会丢掉。");
-        [a addButtonWithTitle:L(@"回去保存")];
-        NSButton *quit = [a addButtonWithTitle:L(@"直接退出")];
-        if (@available(macOS 11.0, *)) { quit.hasDestructiveAction = YES; }
-        [NSApp replyToApplicationShouldTerminate:([a runModal] == NSAlertSecondButtonReturn)];
-    }];
+         "return 0})()";
+    for (WKWebView *w in liveWebs) {
+        BOOL isMain = (w == _web);
+        [w evaluateJavaScript:dirtyJS completionHandler:^(id r, NSError *e) {
+            if (replied) return;
+            BOOL dirty = [r respondsToSelector:@selector(integerValue)] && [r integerValue] == 1;
+            if (dirty) {
+                // 任一窗口存在未保存改动：立即占位取消超时兜底，由用户拍板。
+                replied = YES;
+                NSAlert *a = [NSAlert new];
+                a.alertStyle = NSAlertStyleWarning;
+                a.messageText = L(@"有改动还没保存");
+                a.informativeText = isMain
+                    ? L(@"门户里正在编辑的稿子有未保存的改动，现在退出会丢掉。")
+                    : L(@"独立窗口里正在编辑的稿子有未保存的改动，现在退出会丢掉。");
+                [a addButtonWithTitle:L(@"回去保存")];
+                NSButton *quit = [a addButtonWithTitle:L(@"直接退出")];
+                if (@available(macOS 11.0, *)) { quit.hasDestructiveAction = YES; }
+                [NSApp replyToApplicationShouldTerminate:([a runModal] == NSAlertSecondButtonReturn)];
+                return;
+            }
+            remaining--;
+            if (remaining <= 0) replyOnce(YES);
+        }];
+    }
     return NSTerminateLater;
 }
 
-/// ⌘Q / 状态栏「退出」的终点。这条没变：全退就是把自己起的服务一起收掉。
+/// ⌘Q / 状态栏「退出」的终点。全退时把当前服务和所有正在后台停止/启动中的旧服务一起收干净，不留孤儿进程。
 - (void)applicationWillTerminate:(NSNotification *)n {
     _quitting = YES;
-    [_stateTimer invalidate];
+    [self nextSwitchGen];
+    [self stopStateTimer];
+    if (_inputMonitor) {
+        [NSEvent removeMonitor:_inputMonitor];
+        _inputMonitor = nil;
+    }
+    if (amnEscMonitor) {
+        [NSEvent removeMonitor:amnEscMonitor];
+        amnEscMonitor = nil;
+    }
+    AMNCleanupClipDir();
     if (!_installingUpdate) {
         [_updTask cancel];
         _updTask = nil;
@@ -4950,7 +5555,16 @@ static BOOL isBenignNavError(NSError *e) {
         _updSession = nil;
     }
     if (_statusItem) { [NSStatusBar.systemStatusBar removeStatusItem:_statusItem]; _statusItem = nil; }
-    [_svc stop];
+    PortalService *curSvc = _svc;
+    _svc = nil;
+    [_stoppingLock lock];
+    NSArray<PortalService *> *pendingSvcs = [_stoppingSvcs allObjects];
+    [_stoppingSvcs removeAllObjects];
+    [_stoppingLock unlock];
+    if (curSvc) [curSvc stop];
+    for (PortalService *s in pendingSvcs) {
+        if (s != curSvc) [s stop];
+    }
 }
 
 @end

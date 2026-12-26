@@ -43,7 +43,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime
 
-VERSION = "5.20.1"
+VERSION = "5.21.0"
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # 发现服务时要扫的端口段。跟 config.json 的默认「端口范围」对齐。
@@ -621,7 +621,7 @@ class Online(object):
         return self.get("/__agent_setup")
 
 
-def _probe(port, timeout=1.5):
+def _probe(port, timeout=2.5):
     """这个端口上是不是一个门户服务？是就返回它的 /__status。"""
     try:
         req = urllib.request.Request("http://127.0.0.1:%d/__status" % port,
@@ -748,10 +748,11 @@ class Offline(object):
 
     # -- 数据库 ------------------------------------------------
 
-    def _rows(self, where="", args=()):
+    def _rows(self, where="", args=(), preview_only=False):
         con = self.ft.connect()
         try:
-            sql = "SELECT 路径,类型,mtime,大小,正文,备注 FROM 文档"
+            body_col = "substr(正文,1,4000)" if preview_only else "正文"
+            sql = "SELECT 路径,类型,mtime,大小,%s,备注 FROM 文档" % body_col
             if where:
                 sql += " WHERE " + where
             return con.execute(sql, args).fetchall()
@@ -768,8 +769,8 @@ class Offline(object):
             con.close()
 
     def _bodies(self, rels):
-        """一批路径 → {路径: (类型, 正文)}。搜索结果补标题用，一次查完，
-        不是一条一句 SELECT。"""
+        """一批路径 → {路径: (类型, 正文开头)}。搜索结果补标题用，一次查完，
+        只取前 4000 字避免大文档全量拉进内存。"""
         rels = [r for r in dict.fromkeys(rels) if r]
         if not rels:
             return {}
@@ -778,7 +779,7 @@ class Offline(object):
         try:
             for i in range(0, len(rels), 400):       # SQLite 的参数上限
                 bit = rels[i:i + 400]
-                q = ("SELECT 路径,类型,正文 FROM 文档 WHERE 路径 IN (%s)"
+                q = ("SELECT 路径,类型,substr(正文,1,4000) FROM 文档 WHERE 路径 IN (%s)"
                      % ",".join("?" * len(bit)))
                 for rel, kind, body in con.execute(q, bit):
                     out[rel] = (kind, body or "")
@@ -819,7 +820,7 @@ class Offline(object):
     # -- 路由的离线版本 ----------------------------------------
 
     def status(self):
-        st = self.ft.index_status()
+        st = self.ft.index_status(fast=True)
         return {"ok": True, "状态": "离线", "端口": 0, "库根": self.root,
                 "上次扫描": st.get("上次同步", ""),
                 "索引": {"收录": st.get("收录", 0), "状态": st.get("状态", "")},
@@ -827,7 +828,7 @@ class Offline(object):
 
     def notebooks(self):
         try:
-            n = self.ft.index_status().get("收录", 0)
+            n = self.ft.index_status(fast=True).get("收录", 0)
         except Exception:
             n = 0
         return {"ok": True, "笔记本": [self._book(n)], "模式": "单",
@@ -863,7 +864,7 @@ class Offline(object):
             return _err("map 的参数要是数字", "bad_type")
         con = self.ft.connect()
         try:
-            rows = self.ft.map_rows(con)
+            rows = self.ft.map_rows(con, sub=dir or "")
         finally:
             con.close()
         name = os.path.basename(self.root.rstrip(os.sep)) or self.root
@@ -910,13 +911,13 @@ class Offline(object):
 
     def tree(self):
         docs = []
-        for rel, kind, mt, size, body, _n in self._rows():
+        for rel, kind, mt, size, body, _n in self._rows(preview_only=True):
             if kind not in ("md", "html"):
                 continue
             docs.append({"路径": rel, "标题": self._title(rel, kind, body or ""),
                          "类型": kind, "改于": round(mt or 0, 1),
                          "预览": self.ft.list_preview(body or "", kind)})
-        docs.sort(key=lambda x: -x["改于"])
+        docs.sort(key=lambda x: (-x["改于"], x["路径"]))
         dirs = sorted({r["路径"].split("/")[0] for r in docs
                        if "/" in r["路径"]})
         return {"ok": True, "目录": [{"名称": d, "显示名": d, "份数": 0,
@@ -936,7 +937,7 @@ class Offline(object):
             where.append("lower(类型) IN (%s)" % ",".join("?" * len(kinds)))
             args += kinds
         rows = self._rows(" AND ".join(where) + " ORDER BY mtime DESC LIMIT ?",
-                          tuple(args) + (n,))
+                          tuple(args) + (n,), preview_only=True)
         out = []
         for rel, kind, mt, size, body, _note in rows:
             out.append({"路径": rel, "标题": self._title(rel, kind, body or ""),
@@ -956,7 +957,7 @@ class Offline(object):
         # 同名的一篇（文件名主干或标题对上）。**题名那批也要给出来**——
         # 少给的话，同一条 `amnote links` 在 AM·Note 开着和没开着时条数不一样
         names, stems = set(), set()
-        for rel2, kind2, _mt, _sz, body2, _n in self._rows():
+        for rel2, kind2, _mt, _sz, body2, _n in self._rows(preview_only=True):
             stems.add(os.path.splitext(rel2.rsplit("/", 1)[-1])[0].lower())
             names.add(self._title(rel2, kind2, body2 or "").strip().lower())
         names.discard("")

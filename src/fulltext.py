@@ -83,6 +83,7 @@ import threading
 import time
 import urllib.parse
 import zipfile
+import zlib
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
 from html.parser import HTMLParser
@@ -122,8 +123,9 @@ class Vault(object):
 
     __slots__ = ("vid", "name", "root", "real_root", "color", "added",
                  "config_path", "db_path", "journal", "backup_dir",
-                 "readonly", "online", "sync_lock", "state", "rules_cache",
-                 "unread")
+                 "readonly", "online", "sync_lock", "state_lock",
+                 "fp_lock", "tree_lock", "schema_lock", "schema_ready",
+                 "last_synced_fp", "sync_gen", "state", "rules_cache", "unread")
 
     def __init__(self, vid, root, name="", color="", added="",
                  readonly=False, online=True):
@@ -135,6 +137,13 @@ class Vault(object):
         # 一把锁、一份同步状态、一份规则缓存**各本一份**：共用的话 A 本在扫
         # B 本就只能排队，而 /__status 的进度也会互相串。
         self.sync_lock = threading.Lock()
+        self.state_lock = threading.Lock()
+        self.fp_lock = threading.Lock()
+        self.tree_lock = threading.Lock()
+        self.schema_lock = threading.Lock()
+        self.schema_ready = None
+        self.last_synced_fp = None
+        self.sync_gen = 0
         # 「出错」：上一趟同步抛了什么（空串＝没出错）。index_status 据此报「异常」，
         # 不再在建库失败、索引还空着的时候报「就绪」（B1）
         self.state = {"运行中": False, "待重跑": False, "出错": ""}
@@ -166,6 +175,9 @@ class Vault(object):
         self.journal = os.path.join(amdir, "changes.jsonl")
         self.backup_dir = os.path.join(amdir, "backups")
         self.rules_cache = {"mtime": None, "值": None}
+        self.schema_ready = None
+        self.last_synced_fp = None
+        self.sync_gen += 1
         # 「读不了」那几份的重试账（B2，见 _unread_book）。换了位置＝换了一份索引，从库里重读
         self.unread = None
         self.name = name or os.path.basename(self.root.rstrip(os.sep)) or self.root
@@ -173,6 +185,7 @@ class Vault(object):
 
 
 _vaults = {}                                      # {vid: Vault}，插入序＝加入序
+_vaults_lock = threading.RLock()                  # 保护 _vaults 全部读写
 _cur = threading.local()                          # 这条线程当前钉在哪一本上
 
 
@@ -193,30 +206,38 @@ def V():
     v = getattr(_cur, "v", None)
     if v is not None:
         return v
-    for v in _vaults.values():                    # 插入序的第一条＝主笔记本
-        return v
+    with _vaults_lock:
+        for v in _vaults.values():                # 插入序的第一条＝主笔记本
+            return v
     raise RuntimeError("还没登记任何笔记本：先 configure() 或 register()")
 
 
 def main_vault():
     """主笔记本（列表第一条）。一本都没有返回 None。"""
-    for v in _vaults.values():
-        return v
+    with _vaults_lock:
+        for v in _vaults.values():
+            return v
     return None
 
 
 def vaults():
     """按加入顺序的全部笔记本。"""
-    return list(_vaults.values())
+    with _vaults_lock:
+        return list(_vaults.values())
 
 
 def get_vault(vid):
-    return _vaults.get(vid)
+    with _vaults_lock:
+        return _vaults.get(vid)
 
 
 def set_current(vid):
     """把这条线程绑到某一本上。传 None ＝ 回到主笔记本。"""
-    _bind(vid if isinstance(vid, Vault) else _vaults.get(vid))
+    if isinstance(vid, Vault) or vid is None:
+        _bind(vid)
+    else:
+        with _vaults_lock:
+            _bind(_vaults.get(vid))
     return _cur.vid
 
 
@@ -230,7 +251,11 @@ class use(object):
     __slots__ = ("v", "old")
 
     def __init__(self, v):
-        self.v = v if isinstance(v, Vault) else _vaults.get(v)
+        if isinstance(v, Vault) or v is None:
+            self.v = v
+        else:
+            with _vaults_lock:
+                self.v = _vaults.get(v)
 
     def __enter__(self):
         self.old = getattr(_cur, "v", None)
@@ -267,15 +292,17 @@ def register(root, vid=None, name="", color="", added="", readonly=False,
               if online is None else online)
     if v.online and make_dirs:
         _ensure_dirs(v)
-    old = _vaults.get(v.vid)
-    if old is not None:                           # 同 vid 重登记：位置不变
-        old.point_at(v.root, name=v.name)
-        old.online, old.readonly = v.online, v.readonly
-        if color:
-            old.color = color
-        return old
-    _vaults[v.vid] = v
-    return v
+    with _vaults_lock:
+        old = _vaults.get(v.vid)
+        if old is None:
+            _vaults[v.vid] = v
+            return v
+    # 同 vid 重登记：位置不变（在 _vaults_lock 之外调 point_at，避免持表锁等 sync_lock）
+    old.point_at(v.root, name=v.name)
+    old.online, old.readonly = v.online, v.readonly
+    if color:
+        old.color = color
+    return old
 
 
 def unregister(vid, wait=10.0):
@@ -285,7 +312,9 @@ def unregister(vid, wait=10.0):
     钉在 `_cur.v` 上的那条线程写的是它自己的 `.amnote/`，等只是为了让「移除」
     回去的时候库里没有半截活儿在跑。等不到（大库还在扫）也就算了。
     """
-    v = _vaults.pop(vid.vid if isinstance(vid, Vault) else vid, None)
+    key = vid.vid if isinstance(vid, Vault) else vid
+    with _vaults_lock:
+        v = _vaults.pop(key, None)
     if v is not None and v.sync_lock.acquire(timeout=wait):
         v.sync_lock.release()
     return v
@@ -346,7 +375,8 @@ def configure(root=None, readonly=False):
     if not os.path.isdir(full):
         print(f"找不到这个文件夹：{full}", file=sys.stderr)
         sys.exit(1)
-    _vaults.clear()                               # 「唯一一本」：清掉再登记
+    with _vaults_lock:
+        _vaults.clear()                           # 「唯一一本」：清掉再登记
     _bind(None)                                   # 钉着的那个对象也得松开，
                                                   # 不然 V() 还回刚清掉的那一本
     v = register(full, readonly=readonly, online=True, make_dirs=False)
@@ -449,7 +479,11 @@ DEFAULTS = {
         ".git", "node_modules", "dist", "__pycache__", ".amnote",
         ".obsidian", "归档", "历史版本", "备份", ".claude", ".codex",
     ],
-    "噪声目录": ["node_modules", "dist", "output", "outputs", "__pycache__"],
+    "噪声目录": [
+        "node_modules", "dist", "output", "outputs", "__pycache__",
+        ".venv", "venv", "build", "target", ".next", ".cache",
+        ".agents", ".playwright-mcp", ".playwright-cli", ".Trash",
+    ],
     "噪声文件": [".DS_Store", "template.html"],
     "通用标题": ["README", "index", "先读我", "索引"],
     "板块名": {},
@@ -479,11 +513,13 @@ def load_config(path=None):
         path = V().config_path
     cfg = {k: (v.copy() if hasattr(v, "copy") else v) for k, v in DEFAULTS.items()}
     problems = []
-    if not path or not os.path.exists(path):
+    if not path:
         return cfg, problems
     try:
         with open(path, encoding="utf-8", opener=reg_opener) as f:
             raw = json.load(f)
+    except FileNotFoundError:
+        return cfg, problems
     except (OSError, ValueError) as e:
         problems.append(str(_T("config.json 读不了，整份用默认值：{e}", e=e)))
         return cfg, problems
@@ -514,7 +550,7 @@ def load_config(path=None):
 
 
 def rules():
-    """(跳过目录关键词, 噪声目录, 噪声文件)，跟着 config.json 的 mtime 走。
+    """(跳过目录关键词, 噪声目录, 噪声文件)，跟着 config.json 的 (mtime_ns, size) 走。
 
     老版本在 import 时把规则读死一次，改完设置得退出 app 才认。现在改完点一次
     重扫就生效——设置面板上那四项本来就是「改了要马上看效果」的东西。
@@ -522,10 +558,11 @@ def rules():
     v = V()
     cache = v.rules_cache                         # 缓存按本一份，不然规则会串库
     try:
-        m = os.path.getmtime(v.config_path)
+        st = os.stat(v.config_path)
+        m = (st.st_mtime_ns, st.st_size)
     except OSError:
         m = 0
-    if cache["mtime"] != m:
+    if cache["mtime"] != m or cache["值"] is None:
         c, _ = load_config(v.config_path)
         cache["值"] = (tuple(c["跳过目录关键词"]),
                        tuple(c["噪声目录"]), tuple(c["噪声文件"]))
@@ -538,6 +575,9 @@ ATT_EXT = {
     ".pdf": "pdf", ".xlsx": "xlsx", ".xlsm": "xlsx", ".xls": "xls",
     ".csv": "csv", ".tsv": "csv", ".docx": "docx", ".pptx": "pptx",
 }
+_ALL_EXT = dict(ATT_EXT)
+_ALL_EXT.update({".md": "md", ".html": "html", ".htm": "html"})
+FP_MASK = (1 << 48) - 1
 
 
 def should_skip(relpath: str) -> bool:
@@ -565,42 +605,95 @@ def is_noise(rel_u: str) -> bool:
 
 # ── 库文件遍历 ──────────────────────────────────────────────
 
+def iter_vault_files(root=None):
+    """统一遍历库内全部收录文件（md / html ＋ 附件），基于 os.scandir() 迭代扫描。
+
+    遍历前仅调一次 rules()：
+      · 目录剪枝：`.amnote` 硬跳过，`noise_dir` 整段同名剪枝，`skip_dir` 子串剪枝；
+        不跟随目录符号链接（与 os.walk 默认行为一致）。
+      · 文件过滤：以 `.` / `_` / `~$` 开头或命中 `noise_file` 直接跳过；
+        后缀须在 md/html/ATT_EXT 中；stat(follow_symlinks=True) 须为普通文件（S_ISREG），
+        挡住 FIFO / 套接字 / 设备。
+    逐条产出 `(相对路径, 绝对路径, stat_result, 类型)`。
+    """
+    skip_dir, noise_dir, noise_file = rules()
+    noise_dir_set = frozenset(noise_dir)
+    noise_file_set = frozenset(noise_file)
+    all_ext = _ALL_EXT
+    root = root if root is not None else V().root
+    stack = [(root, "")]
+    while stack:
+        cur_dir, prefix = stack.pop()
+        try:
+            it = os.scandir(cur_dir)
+        except OSError:
+            continue
+        subdirs = []
+        with it:
+            for entry in it:
+                name = entry.name
+                try:
+                    is_dir = entry.is_dir(follow_symlinks=False)
+                except OSError:
+                    continue
+                if is_dir:
+                    if (name == ".amnote"
+                            or name in noise_dir_set
+                            or any(tok in name for tok in skip_dir)):
+                        continue
+                    rel_d = (prefix + "/" + name) if prefix else name
+                    subdirs.append((entry.path, rel_d))
+                    continue
+                if name.startswith((".", "_", "~$")) or name in noise_file_set:
+                    continue
+                dot = name.rfind(".")
+                if dot <= 0:
+                    continue
+                kind = all_ext.get(name[dot:].lower())
+                if not kind:
+                    continue
+                try:
+                    st = entry.stat(follow_symlinks=True)
+                except OSError:
+                    continue
+                # 只收普通文件（链接照旧跟随，看的是它指到的那一份）：FIFO / 套接字 / 设备不进索引。
+                # 抽正文一打开 FIFO 就会卡住，pdf 交给 osascript 去开也同样会卡（见 open_regular）
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                rel_u = (prefix + "/" + name) if prefix else name
+                yield rel_u, entry.path, st, kind
+        if subdirs:
+            stack.extend(subdirs)
+
+
+def scan_files_and_fp(root=None, collect=True):
+    """一次扫描同时产出文件映射与指纹（供 sync 与 portal_server.fingerprint 共用）。
+
+    `collect=True` 时返回 `(files_dict, fp)`；`collect=False` 时返回 `(None, fp)`
+    （纯指纹计算不构造大字典，省内存）。
+    """
+    out = {} if collect else None
+    n = 0
+    newest = 0.0
+    acc = 0
+    for rel_u, full, st, kind in iter_vault_files(root):
+        n += 1
+        mt = st.st_mtime
+        if mt > newest:
+            newest = mt
+        acc += zlib.crc32(b"%d:%d" % (st.st_mtime_ns, st.st_size),
+                          zlib.crc32(os.fsencode(full)))
+        if out is not None:
+            out[rel_u] = (round(mt, 2), st.st_size, kind)
+    fp = {"文件数": n, "最新改动": round(newest, 1), "汇总": acc & FP_MASK}
+    return out, fp
+
+
 def walk_files():
     """收录范围＝跳过规则＋噪声规则＋附件后缀。
     返回 {相对路径: (mtime, 大小, 类型)}。类型是 md / html / pdf / xlsx / csv /
     xls / docx / pptx（后三种收进流水但不抽正文——没有靠谱的抽取器）。"""
-    skip_dir, _, _ = rules()
-    root = V().root
-    out = {}
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames
-                       if d != ".amnote"
-                       and not any(tok in d for tok in skip_dir)]
-        for fn in filenames:
-            ext = os.path.splitext(fn)[1].lower()
-            is_doc = ext in (".md", ".html", ".htm")
-            if not is_doc and ext not in ATT_EXT:
-                continue
-            if fn.startswith("~$"):
-                continue
-            full = os.path.join(dirpath, fn)
-            rel = os.path.relpath(full, root)
-            if should_skip(rel):
-                continue
-            rel_u = rel.replace(os.sep, "/")
-            if is_noise(rel_u):
-                continue
-            try:
-                st = os.stat(full)
-            except OSError:
-                continue
-            # 只收普通文件（链接照旧跟随，看的是它指到的那一份）：FIFO / 套接字 / 设备不进索引。下面抽正文一打开
-            # 就会卡住（FIFO 等写端），pdf 是交给 osascript 去开的、那边也卡（见 open_regular 上面那段）
-            if not stat.S_ISREG(st.st_mode):
-                continue
-            kind = ("md" if ext == ".md" else
-                    "html" if ext in (".html", ".htm") else ATT_EXT[ext])
-            out[rel_u] = (round(st.st_mtime, 2), st.st_size, kind)
+    out, _ = scan_files_and_fp(collect=True)
     return out
 
 
@@ -1226,7 +1319,7 @@ def _connect_ro():
                 pass
         con = sqlite3.connect(uri + "&immutable=1", timeout=30, uri=True)
         con.execute("PRAGMA query_only=1")
-    con.execute("PRAGMA mmap_size=536870912")
+    con.execute("PRAGMA mmap_size=67108864")
     return con
 
 
@@ -1291,34 +1384,102 @@ def _wal_on(con, budget=DB_BUSY_WAIT):
         pause = min(pause * 2, 0.2)
 
 
-def connect():
+DB_MMAP_RW = 67108864                                # 读写连接温和 mmap（64 MB）
+DB_MMAP_RO = 33554432                                # 只读连接温和 mmap（32 MB），避免频繁映射 512 MB
+_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS 文档(
+  路径 TEXT PRIMARY KEY, 类型 TEXT, mtime REAL, 大小 INTEGER,
+  正文 TEXT DEFAULT '', 原文 TEXT, 备注 TEXT DEFAULT '',
+  骨架 TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS 链接(
+  源 TEXT, 类型 TEXT, 目标 TEXT, 文本 TEXT);
+CREATE INDEX IF NOT EXISTS 链接_目标 ON 链接(目标);
+CREATE INDEX IF NOT EXISTS 链接_源 ON 链接(源);
+CREATE INDEX IF NOT EXISTS 文档_类型_mtime ON 文档(类型, mtime DESC);
+CREATE INDEX IF NOT EXISTS 文档_mtime ON 文档(mtime DESC);
+CREATE INDEX IF NOT EXISTS 文档_备注 ON 文档(备注) WHERE 备注 != '';
+CREATE TABLE IF NOT EXISTS 元(键 TEXT PRIMARY KEY, 值 TEXT);
+"""
+
+
+def _db_file_id(db_path):
+    """(db_path, st_dev, st_ino)：识别同一份库文件；被删或整库替换时失配。"""
+    try:
+        st = os.stat(db_path)
+        return (db_path, st.st_dev, st.st_ino)
+    except OSError:
+        return None
+
+
+def connect(readonly=False):
     """开索引库。configure(readonly=True) 之后是**纯读**：URI 的 mode=ro，
     不改 journal_mode（那一句会写主库文件的头）、不建表。库不在就直接抛，
-    调用方（命令行的离线通道）自己回一句「先打开 AM·Note」。"""
-    if V().readonly:
+    调用方（命令行的离线通道）自己回一句「先打开 AM·Note」。
+
+    进程中每本只在首次连接（或 db 文件被删重建）时执行一次 WAL ＋ 建表/索引 ＋
+    列迁移（记录在 `v.schema_ready`），后续连接直接跳过 DDL；`readonly=True` 时
+    开启 `query_only=1` 并使用温和的 `mmap_size`。"""
+    v = V()
+    if v.readonly:
         return _connect_ro()
-    _guard_db_journal(True)                           # -journal 是非普通文件：删掉再开，不卡（P2-1）
-    con = sqlite3.connect(V().db_path, timeout=DB_BUSY_WAIT)
-    try:
-        _wal_on(con)
-    except BaseException:
-        con.close()
-        raise
-    con.execute("PRAGMA synchronous=NORMAL")
-    con.execute("PRAGMA mmap_size=536870912")
-    con.executescript("""
-    CREATE TABLE IF NOT EXISTS 文档(
-      路径 TEXT PRIMARY KEY, 类型 TEXT, mtime REAL, 大小 INTEGER,
-      正文 TEXT DEFAULT '', 原文 TEXT, 备注 TEXT DEFAULT '',
-      骨架 TEXT DEFAULT '');
-    CREATE TABLE IF NOT EXISTS 链接(
-      源 TEXT, 类型 TEXT, 目标 TEXT, 文本 TEXT);
-    CREATE INDEX IF NOT EXISTS 链接_目标 ON 链接(目标);
-    CREATE INDEX IF NOT EXISTS 链接_源 ON 链接(源);
-    CREATE TABLE IF NOT EXISTS 元(键 TEXT PRIMARY KEY, 值 TEXT);
-    """)
-    _add_skeleton_col(con)
-    return con
+    db_path = v.db_path
+    fid = _db_file_id(db_path)
+    if readonly and fid is None:
+        # 只读连接绝不在 db 不存在时私自建 0 篇空库，交由上层走未建库/重扫路径
+        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), db_path)
+    if fid is not None and v.schema_ready == fid:
+        _guard_db_journal(not readonly)
+        con = sqlite3.connect(db_path, timeout=DB_BUSY_WAIT)
+        try:
+            if readonly:
+                con.execute("PRAGMA query_only=1")
+                con.execute("PRAGMA mmap_size=%d" % DB_MMAP_RO)
+            else:
+                con.execute("PRAGMA synchronous=NORMAL")
+                con.execute("PRAGMA mmap_size=%d" % DB_MMAP_RW)
+        except BaseException:
+            con.close()
+            raise
+        return con
+
+    with v.schema_lock:
+        fid = _db_file_id(db_path)
+        if readonly and fid is None:
+            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), db_path)
+        if fid is not None and v.schema_ready == fid:
+            _guard_db_journal(not readonly)
+            con = sqlite3.connect(db_path, timeout=DB_BUSY_WAIT)
+            try:
+                if readonly:
+                    con.execute("PRAGMA query_only=1")
+                    con.execute("PRAGMA mmap_size=%d" % DB_MMAP_RO)
+                else:
+                    con.execute("PRAGMA synchronous=NORMAL")
+                    con.execute("PRAGMA mmap_size=%d" % DB_MMAP_RW)
+            except BaseException:
+                con.close()
+                raise
+            return con
+        is_new = fid is None
+        _guard_db_journal(True)                       # -journal 是非普通文件：删掉再开，不卡（P2-1）
+        con = sqlite3.connect(db_path, timeout=DB_BUSY_WAIT)
+        try:
+            if is_new:
+                con.execute("PRAGMA auto_vacuum = INCREMENTAL")
+            _wal_on(con)
+            con.execute("PRAGMA synchronous=NORMAL")
+            con.executescript(_SCHEMA_SQL)
+            _add_skeleton_col(con)
+            v.schema_ready = _db_file_id(db_path)
+            if readonly:
+                con.execute("PRAGMA query_only=1")
+                con.execute("PRAGMA mmap_size=%d" % DB_MMAP_RO)
+            else:
+                con.execute("PRAGMA mmap_size=%d" % DB_MMAP_RW)
+        except BaseException:
+            con.close()
+            raise
+        return con
 
 
 def meta_get(con, k, dflt=""):
@@ -1384,9 +1545,10 @@ def bak_dir_fd():
     return fd
 
 
-def archive_text(rel, old_text):
+def archive_text(rel, old_text, prune=True):
     """把一份 md 改动前的内容写进 .amnote/backups/。返回备份文件名，写不了返回 ''。
-    备份目录按目录 fd 逐段走、文件 O_NOFOLLOW 写（5.15 S2，见 bak_dir_fd 上面那段）。"""
+    备份目录按目录 fd 逐段走、文件 O_NOFOLLOW 写（5.15 S2，见 bak_dir_fd 上面那段）。
+    批量同步时传 `prune=False`，由 `_sync_once()` 在末尾统一清理一次，避免 O(N×M) 扫描。"""
     if not old_text:
         return ""
     dfd = bak_dir_fd()
@@ -1404,32 +1566,53 @@ def archive_text(rel, old_text):
                 f.write(old_text)
         except OSError:
             return ""
-        # 同一份文件只留最近 BACKUP_KEEP 版（跟门户编辑那套同额同名，互相算在一起）
-        try:
-            olds = sorted(fn for fn in os.listdir(dfd)
-                          if fn.startswith(flat + "__") and fn.endswith(".bak"))
-            for fn in olds[:-BACKUP_KEEP]:
-                os.remove(fn, dir_fd=dfd)
-        except OSError:
-            pass
-        _prune_backups(dfd)
+        if prune:
+            # 同一份文件只留最近 BACKUP_KEEP 版（跟门户编辑那套同额同名，互相算在一起）
+            try:
+                olds = sorted(fn for fn in os.listdir(dfd)
+                              if fn.startswith(flat + "__") and fn.endswith(".bak"))
+                for fn in olds[:-BACKUP_KEEP]:
+                    os.remove(fn, dir_fd=dfd)
+            except OSError:
+                pass
+            _prune_backups(dfd)
         return name
     finally:
         os.close(dfd)
 
 
-def _prune_backups(dfd):
-    """备份目录总大小超上限就从最旧的删起。Agent 批量改几百份时别让它无限长。
-    相对 backups 的目录 fd 做（5.15 S2）。"""
+def _prune_backups(dfd, trim_per_file=False):
+    """备份目录清理：按需先将每份文件裁至 BACKUP_KEEP 版，再若总大小超上限则从最旧的删起。
+    单次扫描目录（O(M)），相对 backups 的目录 fd 做（5.15 S2）。"""
     try:
-        fns = []
-        for fn in os.listdir(dfd):
-            if not fn.endswith(".bak"):
-                continue
-            st = os.stat(fn, dir_fd=dfd)
-            fns.append((fn, st.st_mtime, st.st_size))
+        names = [fn for fn in os.listdir(dfd) if fn.endswith(".bak")]
     except OSError:
         return
+    if trim_per_file:
+        groups = {}
+        for fn in names:
+            key = fn.split("__", 1)[0]
+            groups.setdefault(key, []).append(fn)
+        kept = []
+        for grp in groups.values():
+            if len(grp) > BACKUP_KEEP:
+                grp.sort()
+                for old_fn in grp[:-BACKUP_KEEP]:
+                    try:
+                        os.remove(old_fn, dir_fd=dfd)
+                    except OSError:
+                        pass
+                kept.extend(grp[-BACKUP_KEEP:])
+            else:
+                kept.extend(grp)
+        names = kept
+    fns = []
+    for fn in names:
+        try:
+            st = os.stat(fn, dir_fd=dfd)
+            fns.append((fn, st.st_mtime, st.st_size))
+        except OSError:
+            continue
     total = sum(s for _, _, s in fns)
     cap = BACKUP_TOTAL_MB * 1024 * 1024
     if total <= cap:
@@ -1613,15 +1796,210 @@ def take_portal_move(rel, window=PM_WINDOW):
 # ── 变更流水 ────────────────────────────────────────────────
 
 JOURNAL_MERGE_GAP = 600               # 门户连续保存的合并窗口（10 分钟）
+JOURNAL_ROTATE_BYTES = 8 * 1024 * 1024  # 热文件超过 8 MB 时自动滚动归档旧记录
+JOURNAL_KEEP_LINES = 2000             # 归档轮转后热文件保留最近这么多行
+JOURNAL_TAIL_MERGE_BYTES = 64 * 1024  # 门户连续修改合并时只逆向扫最后 64 KB
+JOURNAL_REWRITE_MAX_BYTES = 2 * 1024 * 1024  # 小于 2 MB 时走原子临时文件替换
+JOURNAL_READ_CHUNK = 64 * 1024        # 逆向分块读取的块大小
+JOURNAL_ARCHIVE_NAME = "changes.archive.jsonl"
+
+
+def _journal_archive_path(journal=None):
+    jp = journal or V().journal
+    return os.path.join(os.path.dirname(jp), JOURNAL_ARCHIVE_NAME)
+
+
+def _find_tail_offset(f, size, keep_lines, max_tail_bytes=0, max_bytes=0):
+    """从二进制文件对象 `f` 末尾逆向定位最后 `keep_lines` 行的起始字节偏移。
+
+    收缩规则统一：若保留部分超过 `max_tail_bytes`，则从 `offsets` 选满足
+    `size - off <= max_tail_bytes` 的最远行；若连最后 1 行都超过 `max_tail_bytes`，
+    当最后 1 行 <= `max_bytes` 时保留最后 1 行，若连最后 1 行都超过 `max_bytes`
+    则返回 `size`（全量归档），绝不留出超过 `max_bytes` 的尾部导致重复轮转。"""
+    if size <= 0 or keep_lines <= 0:
+        return size
+    pos = size
+    # 末尾若有换行符，它结束的是最后一行而不是额外空行
+    end_nl = False
+    if size > 0:
+        f.seek(size - 1)
+        end_nl = (f.read(1) == b"\n")
+    need_nl = keep_lines + (1 if end_nl else 0)
+    seen = 0
+    offsets = []                                  # 从尾往头收集每行起始偏移（递减）
+    chunk_size = JOURNAL_READ_CHUNK
+    while pos > 0:
+        step = min(chunk_size, pos)
+        pos -= step
+        f.seek(pos)
+        buf = f.read(step)
+        idx = len(buf)
+        while True:
+            nl = buf.rfind(b"\n", 0, idx)
+            if nl < 0:
+                break
+            seen += 1
+            line_start = pos + nl + 1
+            if line_start < size:
+                offsets.append(line_start)
+                if len(offsets) >= keep_lines:
+                    break
+            idx = nl
+        if len(offsets) >= keep_lines or seen >= need_nl:
+            break
+
+    split_pos = offsets[keep_lines - 1] if len(offsets) >= keep_lines else 0
+    if max_tail_bytes and (size - split_pos) > max_tail_bytes:
+        best = None
+        for off in offsets:
+            if size - off <= max_tail_bytes:
+                best = off
+            else:
+                break
+        if best is not None:
+            return best
+        # 连最后 1 行都大于 max_tail_bytes：
+        last_start = offsets[0] if offsets else 0
+        if max_bytes and (size - last_start) > max_bytes:
+            return size                           # 单行超 max_bytes：全量归档避免死循环轮转
+        return last_start
+    return split_pos
+
+
+def _journal_atomic_write(journal, prefix_copy_end, tail_bytes):
+    """安全原子重写流水文件：可选流式拷贝原文件 [0, prefix_copy_end) 再写入 tail_bytes，
+    通过 O_CREAT|O_EXCL|O_NOFOLLOW 临时文件 + os.replace 替换，绝不顺符号链接写到库外。"""
+    tmp = journal + ".tmp"
+    made = False
+    try:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _BAK_ONOFOLLOW, 0o666)
+        made = True
+        with os.fdopen(fd, "wb") as out_f:
+            if prefix_copy_end > 0:
+                sfd = open_regular(journal, os.O_RDONLY | _BAK_ONOFOLLOW)
+                with os.fdopen(sfd, "rb") as src_f:
+                    rem = prefix_copy_end
+                    while rem > 0:
+                        blk = src_f.read(min(262144, rem))
+                        if not blk:
+                            break
+                        out_f.write(blk)
+                        rem -= len(blk)
+            if tail_bytes:
+                out_f.write(tail_bytes)
+            out_f.flush()
+            try:
+                os.fsync(out_f.fileno())
+            except OSError:
+                pass
+        os.replace(tmp, journal)
+        made = False
+        return True
+    except OSError:
+        if made:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+        return False
+
+
+def _journal_rotate(journal=None, max_bytes=JOURNAL_ROTATE_BYTES,
+                    keep_lines=JOURNAL_KEEP_LINES):
+    """当热流水超过 `max_bytes` 时，将早于最近 `keep_lines` 行的历史流式追加到
+    同目录 `changes.archive.jsonl`，再以安全原子替换保留热文件末尾。
+
+    安全与防重：
+      · 用 `os.lstat` + `O_NOFOLLOW` 拒绝符号链接与非普通文件；
+      · 先将保留尾部落盘并 fsync 到 `jp.tmp`（确认权限/空间没问题），再追加历史到
+        `changes.archive.jsonl` 并 fsync，最后执行原子 `os.replace`，大幅降低失败重复归档风险。"""
+    jp = journal or V().journal
+    try:
+        st = os.lstat(jp)
+    except OSError:
+        return False
+    if not stat.S_ISREG(st.st_mode) or st.st_size <= max_bytes:
+        return False
+    size = st.st_size
+    tmp = jp + ".tmp"
+    made = False
+    try:
+        jfd = open_regular(jp, os.O_RDONLY | _BAK_ONOFOLLOW)
+        with os.fdopen(jfd, "rb") as f:
+            split_pos = _find_tail_offset(f, size, keep_lines,
+                                          max_tail_bytes=max_bytes // 2,
+                                          max_bytes=max_bytes)
+            if split_pos <= 0 or split_pos > size:
+                return False
+            # 1) 先把保留尾部落盘到 jp.tmp 并 fsync：若失败，归档文件分毫未动，绝不重复归档
+            f.seek(split_pos)
+            tail_bytes = f.read(size - split_pos) if split_pos < size else b""
+            try:
+                os.unlink(tmp)
+            except FileNotFoundError:
+                pass
+            tfd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _BAK_ONOFOLLOW, 0o666)
+            made = True
+            with os.fdopen(tfd, "wb") as tf:
+                if tail_bytes:
+                    tf.write(tail_bytes)
+                tf.flush()
+                try:
+                    os.fsync(tf.fileno())
+                except OSError:
+                    pass
+            # 2) 再流式追加 [0, split_pos) 到归档文件（防 FIFO 与符号链接；缺尾换行先补 \n）
+            arch = _journal_archive_path(jp)
+            afd = open_regular(arch, os.O_RDWR | os.O_CREAT | os.O_APPEND | _BAK_ONOFOLLOW,
+                               0o666)
+            with os.fdopen(afd, "r+b") as af:
+                ast = os.fstat(af.fileno())
+                if ast.st_size > 0 and os.pread(af.fileno(), 1, ast.st_size - 1) != b"\n":
+                    af.write(b"\n")
+                f.seek(0)
+                rem = split_pos
+                while rem > 0:
+                    blk = f.read(min(262144, rem))
+                    if not blk:
+                        break
+                    af.write(blk)
+                    rem -= len(blk)
+                af.flush()
+                try:
+                    os.fsync(af.fileno())
+                except OSError:
+                    pass
+        # 3) 最后原子替换热文件
+        os.replace(tmp, jp)
+        made = False
+        return True
+    except OSError:
+        if made:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+        return False
 
 
 def _journal_append(entries):
+    """安全追加流水行：带 O_NOFOLLOW 拒绝符号链接，遇原文件尾缺 \\n 自动先补换行防粘行。"""
     if not entries:
         return
+    payload = "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in entries).encode("utf-8")
     try:
-        with open(V().journal, "a", encoding="utf-8", opener=reg_opener) as f:
-            for e in entries:
-                f.write(json.dumps(e, ensure_ascii=False) + "\n")
+        fd = open_regular(V().journal, os.O_RDWR | os.O_CREAT | os.O_APPEND | _BAK_ONOFOLLOW,
+                          0o666)
+        with os.fdopen(fd, "r+b") as f:
+            st = os.fstat(f.fileno())
+            if st.st_size > 0 and os.pread(f.fileno(), 1, st.st_size - 1) != b"\n":
+                f.write(b"\n")
+            f.write(payload)
+            f.flush()
     except OSError:
         pass
 
@@ -1647,37 +2025,67 @@ def _journal_add(entries, seq):
     合并只改上一条的 时间 和 大小KB，**序号不动**——/__changes?since= 是按序号
     取增量的，改序号会让客户端把同一件事再收一遍。**外部改动一条都不合**，
     逐条照记：那才是「别人动了我的文件」，一次都不能漏。
+
+    大文件保护：先检查是否超过 JOURNAL_ROTATE_BYTES (8 MB) 自动滚动归档到
+    `changes.archive.jsonl`；合并只逆向读取末尾 JOURNAL_TAIL_MERGE_BYTES (64 KB)，
+    绝不从头解析整份流水。
     """
     if not entries:
         return seq, 0
 
+    journal = V().journal
+    _journal_rotate(journal)
+
     def can_merge(e):
         return e.get("事件") == "修改" and e.get("来源") == "门户"
 
-    if not any(can_merge(e) for e in entries):        # 快路：不用读整份流水
+    if not any(can_merge(e) for e in entries):        # 快路：不用读流水
         out = []
         for e in entries:
             seq += 1
             out.append({"序号": seq, **e})
         _journal_append(out)
+        _journal_rotate(journal)
         return seq, len(out)
 
-    # 要就地改上一条，只能把整份读进来。流水是 1 MB 上下的小文件，
-    # 而这条路只在门户连续保存时才走
+    # 只逆向读取文件末尾一小块（64 KB，足以覆盖最近几百行），绝不从第 1 行读到尾；
+    # 同样带 O_NOFOLLOW 拒绝符号链接
     recs = []
-    journal = V().journal
+    size = 0
+    chunk_start = 0
     try:
-        with open(journal, encoding="utf-8", opener=reg_opener) as f:
-            for line in f:
-                line = line.rstrip("\n")
-                if not line:
-                    continue
-                try:
-                    recs.append(json.loads(line))
-                except ValueError:
-                    recs.append(line)                 # 读不懂的原样留着，不丢
+        jfd = open_regular(journal, os.O_RDONLY | _BAK_ONOFOLLOW)
+        with os.fdopen(jfd, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            if size > 0:
+                back = min(size, JOURNAL_TAIL_MERGE_BYTES)
+                raw_start = size - back
+                f.seek(raw_start)
+                blob = f.read(back)
+                if raw_start > 0:
+                    nl = blob.find(b"\n")
+                    if nl >= 0:
+                        chunk_start = raw_start + nl + 1
+                        blob = blob[nl + 1:]
+                    else:
+                        # 末尾单行超过 64 KB：不冒然切半行，直接退回追加新行
+                        chunk_start = size
+                        blob = b""
+                else:
+                    chunk_start = 0
+                for raw_line in blob.split(b"\n"):
+                    if not raw_line:
+                        continue
+                    line = raw_line.decode("utf-8", "replace")
+                    try:
+                        recs.append(json.loads(line))
+                    except ValueError:
+                        recs.append(line)             # 读不懂的原样留着，不丢
     except OSError:
         recs = []
+        size = 0
+        chunk_start = 0
 
     def last_of(rel):
         for i in range(len(recs) - 1, -1, -1):
@@ -1702,54 +2110,94 @@ def _journal_add(entries, seq):
 
     if not dirty:
         _journal_append(add)
+        _journal_rotate(journal)
         return seq, len(add)
 
-    tmp = journal + ".tmp"                            # 先写临时文件再改名
-    made = False
-    try:
-        # 临时名固定（同步在 sync_lock 里一条一条来）。那个名字上不管事先有什么（上次的残留、一个指到
-        # 库外的符号链接）先删掉——只删目录项本身——再 O_CREAT|O_EXCL|O_NOFOLLOW 自己建：open(tmp, "w")
-        # 会顺着链接把流水写到库外（5.14 终审 R3-1，5.15 S 轮）。权限同以前（0o666 减 umask）
+    lines_out = []
+    for r in recs:
+        lines_out.append((json.dumps(r, ensure_ascii=False)
+                          if isinstance(r, dict) else r) + "\n")
+    for e in add:
+        lines_out.append(json.dumps(e, ensure_ascii=False) + "\n")
+    tail_bytes = "".join(lines_out).encode("utf-8")
+
+    ok = False
+    if size > JOURNAL_REWRITE_MAX_BYTES and chunk_start > 0:
+        # 2 MB–8 MB 之间的热文件：安全就地重写末尾 64 KB（open_regular + O_NOFOLLOW 防链接/FIFO）
         try:
-            os.unlink(tmp)
-        except FileNotFoundError:
-            pass
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
-                     0o666)
-        made = True
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            for r in recs:
-                f.write((json.dumps(r, ensure_ascii=False)
-                         if isinstance(r, dict) else r) + "\n")
-            for e in add:
-                f.write(json.dumps(e, ensure_ascii=False) + "\n")
-        os.replace(tmp, journal)
-        made = False
-    except OSError:
-        if made:                                      # 只清自己建的那个
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
+            fd = open_regular(journal, os.O_RDWR | _BAK_ONOFOLLOW)
+            with os.fdopen(fd, "r+b") as wf:
+                wf.seek(chunk_start)
+                wf.write(tail_bytes)
+                wf.truncate()
+                wf.flush()
+            ok = True
+        except OSError:
+            ok = False
+    if not ok:
+        # ≤ 2 MB（含刚轮转后的热文件）或就地写未成：流式拷前段 + 原子临时文件替换
+        ok = _journal_atomic_write(journal, chunk_start, tail_bytes)
+    if not ok:
         _journal_append(add)                          # 重写失败退回追加，别丢这一批
+    _journal_rotate(journal)
     return seq, len(add)
 
 
 def journal_read(after_seq=0, limit=500):
-    """读流水，只回序号大于 after_seq 的，最多 limit 条（从新往旧截）。"""
-    out = []
+    """读流水，只回序号大于 after_seq 的，最多 limit 条（从新往旧截，返回按旧到新序）。
+
+    从文件末尾逆向分块读取，绝不把整份大文件全量 json.loads()。"""
+    limit = int(limit or 0)
+    if limit <= 0:
+        return []
+    found = []
     try:
-        with open(V().journal, encoding="utf-8", opener=reg_opener) as f:
-            for line in f:
-                try:
-                    e = json.loads(line)
-                except ValueError:
-                    continue
-                if e.get("序号", 0) > after_seq:
-                    out.append(e)
+        with open(V().journal, "rb", opener=reg_opener) as f:
+            f.seek(0, os.SEEK_END)
+            pos = f.tell()
+            carry = b""
+            stop = False
+            while pos > 0 and not stop:
+                step = min(JOURNAL_READ_CHUNK, pos)
+                pos -= step
+                f.seek(pos)
+                buf = f.read(step) + carry
+                if pos > 0:
+                    nl = buf.find(b"\n")
+                    if nl < 0:
+                        carry = buf
+                        continue
+                    carry = buf[:nl]
+                    chunk = buf[nl + 1:]
+                else:
+                    carry = b""
+                    chunk = buf
+                raw_lines = chunk.split(b"\n")
+                for raw_line in reversed(raw_lines):
+                    if not raw_line:
+                        continue
+                    try:
+                        e = json.loads(raw_line.decode("utf-8", "replace"))
+                    except ValueError:
+                        continue
+                    if not isinstance(e, dict):
+                        continue
+                    seq_val = e.get("序号", 0)
+                    if not isinstance(seq_val, (int, float)):
+                        continue
+                    if seq_val > after_seq:
+                        found.append(e)
+                        if len(found) >= limit:
+                            stop = True
+                            break
+                    elif after_seq > 0 and "序号" in e:
+                        # 流水按首次写入序号递增排列，已追到 after_seq 及更早记录
+                        stop = True
+                        break
     except OSError:
         return []
-    return out[-limit:]
+    found.reverse()
+    return found
 
 
 # ── 「读不了」的那几份：之后同步时再试（B2）──────────────────
@@ -1769,7 +2217,7 @@ def _unread_book(v, con):
     """这一本的重试账 {路径: [连续失败次数, 最早什么时候再试]}。这个进程里头一趟从索引读出上次留下的。"""
     if v.unread is None:
         v.unread = {r: [0, 0.0] for r, in con.execute(
-            "SELECT 路径 FROM 文档 WHERE 类型!='pdf' AND "
+            "SELECT 路径 FROM 文档 WHERE 备注 != '' AND 类型!='pdf' AND "
             "(备注 LIKE '读不了%' OR 备注 LIKE '打不开这份 xlsx%')")}
     return v.unread
 
@@ -1791,6 +2239,9 @@ def _unread_mark(book, rel, note, now, gave_up=False):
 
 # ── 同步：抽正文＋记流水＋留档，一趟做完 ─────────────────────
 
+SYNC_BATCH_SIZE = 50                  # 每批在写事务外抽取这么多份，再开短事务提交
+
+
 def sync(log=None):
     """跟磁盘对一遍。
 
@@ -1798,27 +2249,44 @@ def sync(log=None):
     v3 起判定在 _sync_once 里当刻查活表，**不再由调用方传快照进来**
     （那个参数就是 v20 那个误记 bug 的来源，一起删了）。
 
-    并发：同一时刻只跑一趟。跑着的时候又被叫，登记一次待重跑，跑完自动补。"""
+    并发：同一时刻只跑一趟。跑着的时候又被叫，在 `state_lock` 保护下原子登记
+    `待重跑`，当前趟跑完在循环里自动补跑（消灭递归与放锁前后的丢单竞态）。"""
     v = V()
-    if not v.sync_lock.acquire(blocking=False):
-        v.state["待重跑"] = True
-        return {"ok": False, "说明": "已有一趟在跑，跑完会自动补一轮"}
-    v.state["运行中"] = True
-    try:
-        r = _sync_once(log or (lambda *a: None))
-        v.state["出错"] = ""
-    except Exception as e:
-        # 记下来再原样往上抛：index_status 据此报「异常」，不让一份没建成的空索引顶着「就绪」（B1）
-        v.state["出错"] = "%s: %s" % (type(e).__name__, e)
-        v.unread = None                          # 这一趟没落盘：重试账下一趟从库里重读，别跟库对不上
-        raise
-    finally:
-        v.state["运行中"] = False
-        v.sync_lock.release()
-    if v.state["待重跑"]:
+    with v.state_lock:
+        if not v.sync_lock.acquire(blocking=False):
+            v.state["待重跑"] = True
+            return {"ok": False, "说明": "已有一趟在跑，跑完会自动补一轮"}
+        v.state["运行中"] = True
         v.state["待重跑"] = False
-        return sync(log)
-    return r
+    fn = log or (lambda *a: None)
+    try:
+        while True:
+            try:
+                r = _sync_once(fn)
+                v.state["出错"] = ""
+            except Exception as e:
+                # 记下来再原样往上抛：index_status 据此报「异常」，不让一份没建成的空索引顶着「就绪」（B1）
+                v.state["出错"] = "%s: %s" % (type(e).__name__, e)
+                v.unread = None                  # 这一趟未完整落盘：重试账下一趟从库里重读
+                raise
+            with v.state_lock:
+                if not v.state["待重跑"]:
+                    v.state["运行中"] = False
+                    v.sync_lock.release()
+                    return r
+                v.state["待重跑"] = False
+    except BaseException:
+        with v.state_lock:
+            v.state["运行中"] = False
+            v.state["待重跑"] = False
+            v.sync_lock.release()
+        raise
+
+
+def _bump_tree_version(con):
+    """递增 元['树版本']，使门户树缓存失效重算。调用方负责 commit。"""
+    cur_tv = meta_get(con, "树版本", "")
+    meta_set(con, "树版本", int(cur_tv or 0) + 1)
 
 
 def _sync_once(log):
@@ -1831,163 +2299,264 @@ def _sync_once(log):
         log("库根现在不在，这一趟跳过：%s" % v.root)
         return {"ok": False, "说明": "库根现在不在，这一趟跳过", "库根": v.root}
     t0 = time.time()
+    cur, sync_fp = scan_files_and_fp(v.root, collect=True)
     con = connect()
-    cur = walk_files()
-    old = {r: (m, s, k) for r, m, s, k in
-           con.execute("SELECT 路径,mtime,大小,类型 FROM 文档")}
+    try:
+        old = {r: (m, s, k) for r, m, s, k in
+               con.execute("SELECT 路径,mtime,大小,类型 FROM 文档")}
 
-    first_run = not old
-    seq = int(meta_get(con, "流水号", "0") or 0)
-    now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    events = []
+        first_run = not old
+        seq = int(meta_get(con, "流水号", "0") or 0)
+        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-    added = [r for r in cur if r not in old]
-    changed = [r for r in cur if r in old
-               and (cur[r][0], cur[r][1]) != (old[r][0], old[r][1])]
-    removed = [r for r in old if r not in cur]
+        added = [r for r in cur if r not in old]
+        changed = [r for r in cur if r in old
+                   and (cur[r][0], cur[r][1]) != (old[r][0], old[r][1])]
+        removed = [r for r in old if r not in cur]
 
-    # 上次读不了、文件又没动过的那几份：到点了就再抽一次（B2，见 _unread_book）
-    book = _unread_book(v, con)
-    for r in removed:
-        book.pop(r, None)
-    t_now = time.time()
-    moved = set(added) | set(changed)
-    retry = sorted(r for r, (_, at) in book.items()
-                   if at <= t_now and r in cur and r in old and r not in moved)
+        # 上次读不了、文件又没动过的那几份：到点了就再抽一次（B2，见 _unread_book）
+        book = _unread_book(v, con)
+        for r in removed:
+            book.pop(r, None)
+        t_now = time.time()
+        moved = set(added) | set(changed)
+        retry = sorted(r for r, (_, at) in book.items()
+                       if at <= t_now and r in cur and r in old and r not in moved)
 
-    # 门户／外部**只判一次，判完存下来**。take_portal_write 查中即消费，
-    # 而下面留档和记流水会各问一遍同一份文件；每问一次就消费一次的话，
-    # 第二问必然落空，同一笔改动会一半算门户一半算外部
-    # 搬位置的（移到废纸篓 / 撤销）走另一张表：它们不动 mtime，比不了时间。
-    # 认领到就别再记成「外部」——用户在门户里点的那一下不是外人干的。
-    # 留档照留，见 note_portal_move 上面那段
-    # 两张表都得问一遍：写成 `A or B` 的话，A 认领到就把 B 短路了，搬动表里那一笔
-    # 留在原地，300 秒之内下一次真的外部改动就被它顶着记成「门户」。
-    # 5.6：认领到的那一笔另带一个署名。署了名的来源记「Agent」＋一个 代理 字段，
-    # 门户和外部两个既有值一个字不动。
-    def _who(claim):
-        got, agent = claim
-        if not got:
-            return (SRC_EXTERNAL, "")
-        if not agent:
-            return (SRC_PORTAL, "")
-        return (SRC_AGENT, agent)
+        # 门户／外部**只判一次，判完存下来**。take_portal_write 查中即消费，
+        # 而下面留档和记流水会各问一遍同一份文件；每问一次就消费一次的话，
+        # 第二问必然落空，同一笔改动会一半算门户一半算外部
+        def _who(claim):
+            got, agent = claim
+            if not got:
+                return (SRC_EXTERNAL, "")
+            if not agent:
+                return (SRC_PORTAL, "")
+            return (SRC_AGENT, agent)
 
-    def _claim(r):
-        w = take_portal_write(r, cur[r][0])
-        m = take_portal_move(r)
-        return _who(w if w[0] else m)
+        def _claim(r):
+            w = take_portal_write(r, cur[r][0])
+            m = take_portal_move(r)
+            return _who(w if w[0] else m)
 
-    src = {r: _claim(r) for r in added + changed}
-    for r in removed:
-        src[r] = _who(take_portal_move(r))
+        src = {r: _claim(r) for r in added + changed}
+        for r in removed:
+            src[r] = _who(take_portal_move(r))
 
-    def src_of(rel):
-        return src.get(rel, (SRC_EXTERNAL, ""))[0]
+        def src_of(rel):
+            return src.get(rel, (SRC_EXTERNAL, ""))[0]
 
-    def agent_of(rel):
-        return src.get(rel, (SRC_EXTERNAL, ""))[1]
+        def agent_of(rel):
+            return src.get(rel, (SRC_EXTERNAL, ""))[1]
 
-    def _ev(e, rel):
-        """事件加上署名（没署名就不加这个键，别在流水里堆一列空串）。"""
-        ag = agent_of(rel)
-        if ag:
-            e["代理"] = ag
-        return e
+        def _ev(e, rel):
+            """事件加上署名（没署名就不加这个键，别在流水里堆一列空串）。"""
+            ag = agent_of(rel)
+            if ag:
+                e["代理"] = ag
+            return e
 
-    # 留档要赶在重抽之前：改动前的原文还躺在 db 里，重抽一跑就被新内容盖掉了
-    for r in changed:
-        if cur[r][2] != "md":
-            continue
-        row = con.execute("SELECT coalesce(原文,正文) FROM 文档 WHERE 路径=?", (r,)).fetchone()
-        bak = archive_text(r, row[0] if row else "") if src_of(r) == "外部" else ""
-        if bak:
-            events.append({"路径": r, "留档": bak})
-    for r in removed:
-        if old[r][2] != "md":
-            continue
-        row = con.execute("SELECT coalesce(原文,正文) FROM 文档 WHERE 路径=?", (r,)).fetchone()
-        bak = archive_text(r, row[0] if row else "")
-        if bak:
-            events.append({"路径": r, "留档": bak})
-    baks = {e["路径"]: e["留档"] for e in events}
-    events = []
-    n_rows = 0                                   # 这一趟真往流水里新增了几行
+        # 留档要赶在重抽之前：改动前的原文还躺在 db 里，重抽一跑就被新内容盖掉了。
+        # 批量留档传 prune=False，全部写完后在末尾统一 O(M) 清理一次，避免 O(N×M) 扫描。
+        baks = {}
+        did_archive = False
+        for r in changed:
+            if cur[r][2] != "md" or src_of(r) != "外部":
+                continue
+            row = con.execute("SELECT coalesce(原文,正文) FROM 文档 WHERE 路径=?", (r,)).fetchone()
+            bak = archive_text(r, row[0] if row else "", prune=False)
+            if bak:
+                baks[r] = bak
+                did_archive = True
+        for r in removed:
+            if old[r][2] != "md":
+                continue
+            row = con.execute("SELECT coalesce(原文,正文) FROM 文档 WHERE 路径=?", (r,)).fetchone()
+            bak = archive_text(r, row[0] if row else "", prune=False)
+            if bak:
+                baks[r] = bak
+                did_archive = True
+        if did_archive:
+            dfd = bak_dir_fd()
+            if dfd is not None:
+                try:
+                    _prune_backups(dfd, trim_per_file=True)
+                finally:
+                    os.close(dfd)
 
-    if not first_run:
-        # 序号在 _journal_add 里发：合并进上一条的那些不占号，先攒着不编号
-        for r in sorted(added):
-            events.append(_ev({"时间": now_iso, "事件": "新增", "路径": r,
-                               "类型": cur[r][2], "来源": src_of(r),
-                               "大小KB": round(cur[r][1] / 1024, 1)}, r))
-        for r in sorted(changed):
-            events.append(_ev({"时间": now_iso, "事件": "修改", "路径": r,
-                               "类型": cur[r][2], "来源": src_of(r),
-                               "大小KB": round(cur[r][1] / 1024, 1),
-                               "留档": baks.get(r, "")}, r))
-        for r in sorted(removed):
-            events.append(_ev({"时间": now_iso, "事件": "删除", "路径": r,
-                               "类型": old[r][2], "来源": src_of(r),
-                               "留档": baks.get(r, "")}, r))
-        seq, n_rows = _journal_add(events, seq)
-        meta_set(con, "流水号", seq)
-    else:
-        meta_set(con, "基线时间", now_iso)
-        meta_set(con, "流水号", seq)
+        # 抽正文：先在 DB 写事务之外按批抽取，再开短事务批量写入并 commit，
+        # 避免持 SQLite 写锁长达数十秒阻塞所有读/写请求。
+        if retry:
+            log(f"再抽 {len(retry)} 份上次读不了的")
+        todo = added + changed + retry
+        non_pdf_todo = [r for r in todo if cur[r][2] != "pdf"]
+        pdf_todo = [r for r in todo if cur[r][2] == "pdf"]
+        # 旧库可能仍有「任务」列，不再读写；只更新搜索和卡片使用的这八列。
+        ins = ("INSERT OR REPLACE INTO 文档(路径,类型,mtime,大小,正文,原文,备注,骨架) "
+               "VALUES(?,?,?,?,?,?,?,?)")
 
-    # 抽正文。pdf 攒一批交给 osascript，其余就地抽。retry 只重抽，上面的流水和留档都不算它们
-    if retry:
-        log(f"再抽 {len(retry)} 份上次读不了的")
-    todo = added + changed + retry
-    pdf_todo = []
-    # 旧库可能仍有「任务」列，不再读写；只更新搜索和卡片使用的这八列。
-    ins = ("INSERT OR REPLACE INTO 文档(路径,类型,mtime,大小,正文,原文,备注,骨架) "
-           "VALUES(?,?,?,?,?,?,?,?)")
-    for r in todo:
-        kind = cur[r][2]
-        full = _full(r)
-        if kind == "pdf":
-            pdf_todo.append(r)
-            continue
-        if kind == "md":
-            body, raw, note = _extract_md(full)
-        elif kind == "html":
-            body, raw, note = _extract_html(full)
-        elif kind in ("xlsx", "csv"):
-            body, raw, note = _extract_sheet(full, kind)
-        else:                                      # xls / docx / pptx：只记不抽
-            body, raw, note = "", None, "没有抽取器"
-        # 骨架只有 md 有（html 的卡片画的是一扇窗，pdf／表格不在门户里列）。
-        vals = (r, kind, cur[r][0], cur[r][1], body, raw, note,
-                skeleton_of(body) if kind == "md" else "")
-        con.execute(ins, vals)
-        _unread_mark(book, r, note, t_now)
-        if kind == "md":
-            con.execute("DELETE FROM 链接 WHERE 源=?", (r,))
-            con.executemany("INSERT INTO 链接(源,类型,目标,文本) VALUES(?,?,?,?)",
-                            [(r, t, g, x) for t, g, x in extract_links(r, body)])
-    for r in removed:
-        con.execute("DELETE FROM 文档 WHERE 路径=?", (r,))
-        con.execute("DELETE FROM 链接 WHERE 源=?", (r,))
-    con.commit()
+        added_set = set(added)
+        changed_set = set(changed)
+        retry_set = set(retry)
+        committed_added = []
+        committed_changed = []
+        committed_removed = []
+        committed_retry = []
 
-    if pdf_todo:
-        log(f"抽 {len(pdf_todo)} 份 pdf 的文本层")
-        slow = set()
-        got = pdf_texts([_full(r) for r in pdf_todo], slow=slow)
-        for r in pdf_todo:
-            t = got.get(_full(r))
-            body = t or ""
-            note = "读不了" if t is None else ("无文本层" if not t.strip() else "")
-            vals = (r, "pdf", cur[r][0], cur[r][1], body, None, note, "")
-            con.execute(ins, vals)
-            _unread_mark(book, r, note, t_now, gave_up=_full(r) in slow)
+        def _flush_events(c_added, c_changed, c_removed):
+            nonlocal seq
+            if first_run:
+                return 0
+            evs = []
+            for r in sorted(c_added):
+                evs.append(_ev({"时间": now_iso, "事件": "新增", "路径": r,
+                                "类型": cur[r][2], "来源": src_of(r),
+                                "大小KB": round(cur[r][1] / 1024, 1)}, r))
+            for r in sorted(c_changed):
+                evs.append(_ev({"时间": now_iso, "事件": "修改", "路径": r,
+                                "类型": cur[r][2], "来源": src_of(r),
+                                "大小KB": round(cur[r][1] / 1024, 1),
+                                "留档": baks.get(r, "")}, r))
+            for r in sorted(c_removed):
+                evs.append(_ev({"时间": now_iso, "事件": "删除", "路径": r,
+                                "类型": old[r][2], "来源": src_of(r),
+                                "留档": baks.get(r, "")}, r))
+            if not evs:
+                return 0
+            seq, n_written = _journal_add(evs, seq)
+            meta_set(con, "流水号", seq)
+            con.commit()
+            return n_written
+
+        try:
+            for i in range(0, len(non_pdf_todo), SYNC_BATCH_SIZE):
+                batch = non_pdf_todo[i:i + SYNC_BATCH_SIZE]
+                doc_rows = []
+                link_ops = []
+                unread_ops = []
+                for r in batch:
+                    kind = cur[r][2]
+                    full = _full(r)
+                    if kind == "md":
+                        body, raw, note = _extract_md(full)
+                    elif kind == "html":
+                        body, raw, note = _extract_html(full)
+                    elif kind in ("xlsx", "csv"):
+                        body, raw, note = _extract_sheet(full, kind)
+                    else:                              # xls / docx / pptx：只记不抽
+                        body, raw, note = "", None, "没有抽取器"
+                    sk = skeleton_of(body) if kind == "md" else ""
+                    doc_rows.append((r, kind, cur[r][0], cur[r][1], body, raw, note, sk))
+                    unread_ops.append((r, note))
+                    if kind == "md":
+                        link_ops.append((r, [(r, t, g, x) for t, g, x in extract_links(r, body)]))
+                con.executemany(ins, doc_rows)
+                for r, lrows in link_ops:
+                    con.execute("DELETE FROM 链接 WHERE 源=?", (r,))
+                    if lrows:
+                        con.executemany("INSERT INTO 链接(源,类型,目标,文本) VALUES(?,?,?,?)", lrows)
+                con.commit()
+                for r, note in unread_ops:
+                    _unread_mark(book, r, note, t_now)
+                for r in batch:
+                    if r in added_set:
+                        committed_added.append(r)
+                    elif r in changed_set:
+                        committed_changed.append(r)
+                    elif r in retry_set:
+                        committed_retry.append(r)
+
+            for i in range(0, len(removed), 200):
+                rbatch = removed[i:i + 200]
+                con.executemany("DELETE FROM 文档 WHERE 路径=?", [(r,) for r in rbatch])
+                con.executemany("DELETE FROM 链接 WHERE 源=?", [(r,) for r in rbatch])
+                con.commit()
+                committed_removed.extend(rbatch)
+
+            if pdf_todo:
+                log(f"抽 {len(pdf_todo)} 份 pdf 的文本层")
+                for i in range(0, len(pdf_todo), PDF_BATCH):
+                    pbatch = pdf_todo[i:i + PDF_BATCH]
+                    slow = set()
+                    got = pdf_texts([_full(r) for r in pbatch], slow=slow)
+                    doc_rows = []
+                    unread_ops = []
+                    for r in pbatch:
+                        full = _full(r)
+                        t = got.get(full)
+                        body = t or ""
+                        note = "读不了" if t is None else ("无文本层" if not t.strip() else "")
+                        doc_rows.append((r, "pdf", cur[r][0], cur[r][1], body, None, note, ""))
+                        unread_ops.append((r, note, full in slow))
+                    con.executemany(ins, doc_rows)
+                    con.commit()
+                    for r, note, gave_up in unread_ops:
+                        _unread_mark(book, r, note, t_now, gave_up=gave_up)
+                    for r in pbatch:
+                        if r in added_set:
+                            committed_added.append(r)
+                        elif r in changed_set:
+                            committed_changed.append(r)
+        except Exception:
+            # 若中途某批 DB 写失败：回滚当前失败批、若前序已提交批次含 md/html 则同步
+            # 递增「树版本」并补记流水，防止已提交数据在门户树缓存里永久隐身
+            try:
+                try:
+                    con.rollback()
+                except Exception:
+                    pass
+                partial_tree_dirty = (
+                    any(cur[r][2] in ("md", "html") for r in committed_added)
+                    or any(cur[r][2] in ("md", "html") for r in committed_changed)
+                    or any(old[r][2] in ("md", "html") for r in committed_removed)
+                    or any(cur[r][2] in ("md", "html") for r in committed_retry)
+                )
+                if partial_tree_dirty:
+                    _bump_tree_version(con)
+                    con.commit()
+                if committed_added or committed_changed or committed_removed or committed_retry:
+                    v.sync_gen += 1
+                _flush_events(committed_added, committed_changed, committed_removed)
+            except Exception:
+                pass
+            raise
+
+        # 仅当 md/html 实际发生增删改（或首次建库/缺少树版本）时递增「树版本」，
+        # 纯 csv/xlsx/pdf 附件变更不再击穿门户的树缓存。
+        tree_dirty = (
+            first_run
+            or any(cur[r][2] in ("md", "html") for r in added)
+            or any(cur[r][2] in ("md", "html") for r in changed)
+            or any(old[r][2] in ("md", "html") for r in removed)
+            or any(cur[r][2] in ("md", "html") for r in retry)
+        )
+        cur_tv = meta_get(con, "树版本", "")
+        if tree_dirty or not cur_tv:
+            _bump_tree_version(con)
+        if first_run:
+            meta_set(con, "基线时间", now_iso)
+            meta_set(con, "流水号", seq)
+        meta_set(con, "上次同步", now_iso)
         con.commit()
+        v.sync_gen += 1
 
-    meta_set(con, "上次同步", now_iso)
-    con.commit()
-    n_docs = con.execute("SELECT COUNT(*) FROM 文档").fetchone()[0]
-    con.close()
+        # 先提交 DB 变更再落 changes.jsonl，消除中途异常导致的 DB 回滚而流水已写撕裂
+        n_rows = _flush_events(committed_added, committed_changed, committed_removed)
+
+        # 大批量删除后做轻量增量回收；较大写入后做被动 checkpoint（不阻塞读连接）
+        try:
+            if len(removed) >= 50:
+                con.execute("PRAGMA incremental_vacuum(200)")
+            if first_run or (len(added) + len(changed) + len(removed) + len(retry)) >= 20:
+                con.execute("PRAGMA wal_checkpoint(PASSIVE)")
+        except sqlite3.Error:
+            pass
+
+        n_docs = con.execute("SELECT COUNT(*) FROM 文档").fetchone()[0]
+    finally:
+        con.close()
+
+    v.last_synced_fp = sync_fp
     r = {"ok": True, "收录": n_docs, "新增": len(added), "修改": len(changed),
          "删除": len(removed), "流水": n_rows, "耗时秒": round(time.time() - t0, 2),
          "首次建库": first_run}
@@ -2008,35 +2577,37 @@ def compact(log=None):
     log = log or (lambda *a: None)
     t0 = time.time()
     con = connect()
-    rows = con.execute("SELECT 路径,类型 FROM 文档 "
-                       "WHERE 类型 IN ('xlsx','csv','xls')").fetchall()
-    n_ok = n_bad = 0
-    for i, (rel, kind) in enumerate(rows):
-        full = _full(rel)
-        if not os.path.isfile(full):
-            continue
-        if kind == "xls":                        # 没有抽取器，只把旧正文清干净
-            body, note = "", "没有抽取器"
-        else:
-            body, _, note = _extract_sheet(full, kind)
-        con.execute("UPDATE 文档 SET 正文=?, 备注=? WHERE 路径=?", (body, note, rel))
-        if body:
-            n_ok += 1
-        else:
-            n_bad += 1
-        if (i + 1) % 200 == 0:
-            con.commit()
-            log(f"  重抽 {i + 1}/{len(rows)}")
-    con.commit()
-    # md 的 原文 和 正文 从来是同一份（见 _extract_md），历史行里存了两遍。
-    # 只清一模一样的那些，将来若有「正文加工过、留档要原样」的类型不会被误伤。
-    dup = con.execute("UPDATE 文档 SET 原文=NULL "
-                      "WHERE 原文 IS NOT NULL AND 原文=正文").rowcount
-    con.commit()
-    db_path = V().db_path
-    before = os.path.getsize(db_path)
-    con.execute("VACUUM")
-    con.close()
+    try:
+        rows = con.execute("SELECT 路径,类型 FROM 文档 "
+                           "WHERE 类型 IN ('xlsx','csv','xls')").fetchall()
+        n_ok = n_bad = 0
+        for i, (rel, kind) in enumerate(rows):
+            full = _full(rel)
+            if not os.path.isfile(full):
+                continue
+            if kind == "xls":                    # 没有抽取器，只把旧正文清干净
+                body, note = "", "没有抽取器"
+            else:
+                body, _, note = _extract_sheet(full, kind)
+            con.execute("UPDATE 文档 SET 正文=?, 备注=? WHERE 路径=?", (body, note, rel))
+            if body:
+                n_ok += 1
+            else:
+                n_bad += 1
+            if (i + 1) % 200 == 0:
+                con.commit()
+                log(f"  重抽 {i + 1}/{len(rows)}")
+        con.commit()
+        # md 的 原文 和 正文 从来是同一份（见 _extract_md），历史行里存了两遍。
+        # 只清一模一样的那些，将来若有「正文加工过、留档要原样」的类型不会被误伤。
+        dup = con.execute("UPDATE 文档 SET 原文=NULL "
+                          "WHERE 原文 IS NOT NULL AND 原文=正文").rowcount
+        con.commit()
+        db_path = V().db_path
+        before = os.path.getsize(db_path)
+        con.execute("VACUUM")
+    finally:
+        con.close()
     r = {"ok": True, "重抽": len(rows), "有正文": n_ok, "空的": n_bad,
          "去重复副本": dup,
          "库MB": {"前": round(before / 1048576, 1),
@@ -2746,10 +3317,20 @@ def _map_render(docs, root_name, per, depth):
     return "\n".join(out) + "\n", n_dirs
 
 
-def map_rows(con):
-    """地图要的那几列。门户和命令行离线都查这一句，列的顺序也就统一了。"""
-    return con.execute("SELECT 路径,类型,mtime,大小,substr(正文,1,4000) "
-                       "FROM 文档").fetchall()
+def map_rows(con, sub=""):
+    """地图要的那几列。门户和命令行离线都查这一句，列的顺序也就统一了。
+    给了 `sub` 时把目录前缀过滤下沉到 SQL（LIKE 转义 ＋ BINARY 范围边界防大小写串目录）。"""
+    sub = (sub or "").strip().strip("/")
+    if not sub:
+        return con.execute("SELECT 路径,类型,mtime,大小,substr(正文,1,4000) "
+                           "FROM 文档").fetchall()
+    pat = _like_esc(sub) + "/%"
+    lo = sub + "/"
+    hi = sub + "0"                                # ASCII '/' (47) 的下一个字符是 '0' (48)
+    return con.execute(
+        "SELECT 路径,类型,mtime,大小,substr(正文,1,4000) FROM 文档 "
+        "WHERE 路径 = ? OR (路径 LIKE ? ESCAPE '\\' AND 路径 >= ? AND 路径 < ?)",
+        (sub, pat, lo, hi)).fetchall()
 
 
 def map_text(rows, root_name, sub="", per=MAP_MAX, depth=0, budget=MAP_BUDGET):
@@ -2854,31 +3435,37 @@ def search(q, limit=60, offset=0, subdir="", types=None, since=None, sort="score
     if not terms:
         return {"ok": True, "状态": index_status(), "结果": [],
                 "总命中": 0, "偏移": off}
-    con = connect()
-    st = index_status(con)
-    # 筛选条件全部下沉到 SQL。原来是把命中的**每一行连正文**取回来再在
-    # Python 里丢掉，`type=md&since=7` 这种查询等于白读几十 MB 正文
-    clauses = ["(正文 LIKE ? ESCAPE '\\' OR 路径 LIKE ? ESCAPE '\\')"] * len(terms)
-    args = []
-    for t in terms:
-        pat = "%" + _like_esc(t) + "%"
-        args += [pat, pat]
-    if floor is not None:
-        clauses.append("mtime >= ?")
-        args.append(floor)
-    if kinds:
-        clauses.append("lower(类型) IN (%s)" % ",".join("?" * len(kinds)))
-        args += kinds
-    if sub:
-        # 前缀比对用 substr 不用 LIKE：SQLite 的 LIKE 对 ASCII 是**不分大小写**的，
-        # 换成 LIKE 会让 `dir=notes` 连 `Notes/` 一起捞进来——跟原来那句
-        # `rel.startswith(sub + "/")` 不是一个意思
-        clauses.append("(路径 = ? OR substr(路径, 1, ?) = ?)")
-        args += [sub, len(sub) + 1, sub + "/"]
-    where = " AND ".join(clauses)
-    rows = con.execute(
-        f"SELECT 路径,类型,正文,备注,mtime,大小 FROM 文档 WHERE {where}", args).fetchall()
-    con.close()
+    try:
+        con = connect(readonly=True)
+    except FileNotFoundError:
+        return {"ok": True, "状态": index_status(), "结果": [],
+                "总命中": 0, "偏移": off}
+    try:
+        st = index_status(con)
+        # 筛选条件全部下沉到 SQL。原来是把命中的**每一行连正文**取回来再在
+        # Python 里丢掉，`type=md&since=7` 这种查询等于白读几十 MB 正文
+        clauses = ["(正文 LIKE ? ESCAPE '\\' OR 路径 LIKE ? ESCAPE '\\')"] * len(terms)
+        args = []
+        for t in terms:
+            pat = "%" + _like_esc(t) + "%"
+            args += [pat, pat]
+        if floor is not None:
+            clauses.append("mtime >= ?")
+            args.append(floor)
+        if kinds:
+            clauses.append("lower(类型) IN (%s)" % ",".join("?" * len(kinds)))
+            args += kinds
+        if sub:
+            # 前缀比对用 substr 不用 LIKE：SQLite 的 LIKE 对 ASCII 是**不分大小写**的，
+            # 换成 LIKE 会让 `dir=notes` 连 `Notes/` 一起捞进来——跟原来那句
+            # `rel.startswith(sub + "/")` 不是一个意思
+            clauses.append("(路径 = ? OR substr(路径, 1, ?) = ?)")
+            args += [sub, len(sub) + 1, sub + "/"]
+        where = " AND ".join(clauses)
+        rows = con.execute(
+            f"SELECT 路径,类型,正文,备注,mtime,大小 FROM 文档 WHERE {where}", args).fetchall()
+    finally:
+        con.close()
 
     lows = [t.lower() for t in terms]
     now = time.time()
@@ -2921,54 +3508,72 @@ def search(q, limit=60, offset=0, subdir="", types=None, since=None, sort="score
     return {"ok": True, "状态": st, "结果": out, "总命中": total, "偏移": off}
 
 
-def index_status(con=None):
+def index_status(con=None, fast=False):
     own = con is None
+    v = V()
     if own:
-        if not os.path.exists(V().db_path):
+        if not os.path.exists(v.db_path):
             return {"状态": "未建库", "收录": 0, "上次同步": ""}
-        con = connect()
-    # 「异常」＝上一趟同步失败了、之后还没成功过一趟（B1）。正在跑的照旧报「同步中」
-    st = {"状态": ("同步中" if V().state["运行中"]
-                   else "异常" if V().state.get("出错") else "就绪"),
-          "收录": con.execute("SELECT COUNT(*) FROM 文档").fetchone()[0],
-          "无文本层": con.execute(
-              "SELECT COUNT(*) FROM 文档 WHERE 备注='无文本层'").fetchone()[0],
-          "上次同步": meta_get(con, "上次同步"),
-          "流水号": int(meta_get(con, "流水号", "0") or 0)}
-    if st["状态"] == "异常":
-        st["错误"] = V().state.get("出错")
-    if own:
-        con.close()
-    return st
+        con = connect(readonly=True)
+    try:
+        meta = dict(con.execute(
+            "SELECT 键,值 FROM 元 WHERE 键 IN ('上次同步','流水号','树版本')").fetchall())
+        # 「异常」＝上一趟同步失败了、之后还没成功过一趟（B1）。正在跑的照旧报「同步中」
+        st = {"状态": ("同步中" if v.state["运行中"]
+                       else "异常" if v.state.get("出错") else "就绪"),
+              "收录": con.execute("SELECT COUNT(*) FROM 文档").fetchone()[0],
+              "上次同步": meta.get("上次同步", ""),
+              "流水号": int(meta.get("流水号", "0") or 0)}
+        if not fast:
+            st["无文本层"] = con.execute(
+                "SELECT COUNT(*) FROM 文档 WHERE 备注 != '' AND 备注='无文本层'").fetchone()[0]
+        else:
+            st["树版本"] = meta.get("树版本", "")
+        if st["状态"] == "异常":
+            st["错误"] = v.state.get("出错")
+        return st
+    finally:
+        if own:
+            con.close()
 
 
 # ── 反链与死链 ──────────────────────────────────────────────
 
 def backlinks(rel, title="", stem=""):
     """谁引用了这份：路径直指的，加上 [[题名]] 按标题 / 文件名对上的。"""
-    con = connect()
-    rows = {r for r, in con.execute(
-        "SELECT DISTINCT 源 FROM 链接 WHERE 类型='路径' AND 目标=?", (rel,))}
-    names = {n.strip().lower() for n in (title, stem) if n and n.strip()}
-    if names:
-        for src, tgt in con.execute("SELECT 源,目标 FROM 链接 WHERE 类型='题名'"):
-            if tgt.strip().lower() in names:
-                rows.add(src)
-    con.close()
+    try:
+        con = connect(readonly=True)
+    except FileNotFoundError:
+        return []
+    try:
+        rows = {r for r, in con.execute(
+            "SELECT DISTINCT 源 FROM 链接 WHERE 类型='路径' AND 目标=?", (rel,))}
+        names = {n.strip().lower() for n in (title, stem) if n and n.strip()}
+        if names:
+            for src, tgt in con.execute("SELECT 源,目标 FROM 链接 WHERE 类型='题名'"):
+                if tgt.strip().lower() in names:
+                    rows.add(src)
+    finally:
+        con.close()
     rows.discard(rel)
     return sorted(rows)
 
 
 def deadlinks():
     """指到不存在文件的路径链接。[[题名]] 不算——按名找本来就允许晚点再建。"""
-    con = connect()
-    have = {r for r, in con.execute("SELECT 路径 FROM 文档")}
-    out = []
-    for src, tgt, txt in con.execute(
-            "SELECT 源,目标,文本 FROM 链接 WHERE 类型='路径' ORDER BY 源"):
-        if tgt not in have and not os.path.isfile(_full(tgt)):
-            out.append({"源": src, "目标": tgt, "文本": txt})
-    con.close()
+    try:
+        con = connect(readonly=True)
+    except FileNotFoundError:
+        return []
+    try:
+        have = {r for r, in con.execute("SELECT 路径 FROM 文档")}
+        out = []
+        for src, tgt, txt in con.execute(
+                "SELECT 源,目标,文本 FROM 链接 WHERE 类型='路径' ORDER BY 源"):
+            if tgt not in have and not os.path.isfile(_full(tgt)):
+                out.append({"源": src, "目标": tgt, "文本": txt})
+    finally:
+        con.close()
     return out
 
 

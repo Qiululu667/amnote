@@ -368,7 +368,6 @@
 /* 系统里关掉「透明」时，毛玻璃退回实色，别糊成一团。 */
 @media (prefers-reduced-transparency:reduce){
   #cmdkWrap,#qlwrap,#cfgWrap{-webkit-backdrop-filter:none;backdrop-filter:none}
-  .doc-toolbar{background:var(--win);-webkit-backdrop-filter:none;backdrop-filter:none}
 }
 
 *,*::before,*::after{box-sizing:border-box}
@@ -1333,15 +1332,14 @@ button.hm-where.hm-wt{display:flex}
 
 /* ═══ 笔记页：顶栏 ＋ 版心 ═══════════════
    顶栏贴在正文栏顶上（sticky），左边面包屑，右边按钮组。阅读态是「专注 / 更多 /
-   编辑」，编辑态换成「保存状态 / 源码 / 完成」。毛玻璃底色让正文从下面透一点过去。 */
+   编辑」，编辑态换成「保存状态 / 源码 / 完成」。实底贴合正文纸面，滚动零离屏模糊开销。 */
 .doc-toolbar{
   position:sticky;top:0;z-index:8;
   height:var(--doc-toolbar-h);flex:none;padding:0 22px;
   display:flex;align-items:center;gap:6px;
   border-bottom:0;
-  background:var(--win-blur);
+  background:var(--win);
   box-shadow:0 4px 12px rgba(58,48,80,.04);
-  -webkit-backdrop-filter:blur(15px);backdrop-filter:blur(15px);
   transition:transform var(--d-slow) var(--ease-out),opacity var(--d-slow) var(--ease-out),
              box-shadow var(--d-base) ease;
 }
@@ -1856,6 +1854,26 @@ body.focus-mode .relpanel{opacity:0;pointer-events:none}
 .setting > label{display:flex;justify-content:space-between;gap:8px;
   font-size:11px;color:var(--t2);margin:0 0 10px}
 .setting > label .v{color:var(--t3)}
+.setting-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 10px}
+.setting-head > label{font-size:11px;color:var(--t2);margin:0}
+.pop-accents{display:inline-flex;align-items:center;gap:7px}
+.pop-ac{width:14px;height:14px;padding:0;border-radius:50%;flex:none;
+  background:var(--dot-c);box-shadow:inset 0 0 0 1px rgba(0,0,0,.08);
+  transition:transform var(--d-fast) var(--ease-out),box-shadow var(--d-fast) ease}
+.pop-ac:hover{transform:scale(1.1)}
+.pop-ac.on{box-shadow:0 0 0 2px var(--card-face),0 0 0 3.5px var(--dot-c)}
+.pop-ac:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.pop-ac[data-v="purple"]{--dot-c:#8a63b4}
+.pop-ac[data-v="green"]{--dot-c:#3e765b}
+.pop-ac[data-v="blue"]{--dot-c:#496f9a}
+:root[data-theme="dark"] .pop-ac[data-v="purple"]{--dot-c:#c6a3e0}
+:root[data-theme="dark"] .pop-ac[data-v="green"]{--dot-c:#a5d3b9}
+:root[data-theme="dark"] .pop-ac[data-v="blue"]{--dot-c:#abc9ec}
+@media(prefers-color-scheme:dark){
+  :root:not([data-theme="light"]) .pop-ac[data-v="purple"]{--dot-c:#c6a3e0}
+  :root:not([data-theme="light"]) .pop-ac[data-v="green"]{--dot-c:#a5d3b9}
+  :root:not([data-theme="light"]) .pop-ac[data-v="blue"]{--dot-c:#abc9ec}
+}
 .setting .filters{display:flex;gap:3px;width:100%;padding:3px;
   border-radius:8px;background:var(--seg-track)}
 .setting .filters button{flex:1;padding:7px 4px;border-radius:6px;
@@ -2039,6 +2057,7 @@ body.focus-mode.peek .doc-toolbar{transform:none;opacity:1;pointer-events:auto;
   input[type=range]::-webkit-slider-thumb{background:#ccd2dc;
   box-shadow:0 1px 4px rgba(0,0,0,.55),0 0 0 .5px rgba(0,0,0,.4)}}
 #viewCfg .cfg-sample{margin:8px 0 0;color:var(--t2);line-height:1.5}
+#viewCfg .lh-presets{margin-top:8px}
 
 /* 开关 34×20 */
 #viewCfg .swrow{display:flex;align-items:center;gap:12px}
@@ -2950,8 +2969,11 @@ function post(o){
 /* 非全屏时窗口靠这里才能拖。WKWebView 不认 -webkit-app-region，系统标题栏又被网页盖住。
    报两份矩形给壳：标签条（和欢迎页那条空白）是可拖的整块，按钮、标签、打开着的浮层是要让开的洞。
    壳只在「落在整块里、又不在洞里」的那一下拖窗口，其余点击原样进网页。 */
+let _lastDragSig='';
+let _dragRegionsRaf=0, _dragRegionsT=0, _dragRegionsAt=-100;
 function amnPublishDragRegions(){
   if(!SHELL) return;
+  _dragRegionsAt=performance.now();
   const bands=[], holes=[];
   const box=el=>{
     if(!el) return null;
@@ -2975,12 +2997,12 @@ function amnPublishDragRegions(){
     bands.push(sb);
     strip.querySelectorAll('button,a,input,textarea,select,.tab').forEach(hole);
   }
-  // 笔记顶上那条（路径、按钮）的空白也能拖。按钮本身仍是洞。
+  // 笔记顶上那条（路径、按钮）的空白也能拖。按钮本身与可点状态胶囊都是洞。
   document.querySelectorAll('.pane.on .doc-toolbar').forEach(bar=>{
     const b=box(bar);
     if(!b || b[1]<-2 || b[3]>80) return;
     bands.push(b);
-    bar.querySelectorAll('button,a,input,textarea,select').forEach(hole);
+    bar.querySelectorAll('button,a,input,textarea,select,.save-state.act,.pathchip').forEach(hole);
   });
   const onb=box($('#onbDrag'));
   if(onb) bands.push(onb);
@@ -2988,26 +3010,51 @@ function amnPublishDragRegions(){
   const solo=box($('#soloDrag'));
   if(solo && solo[3]<=80) bands.push(solo);
   ['#cfgWrap','#cmdkWrap','#qlwrap','#ctx','#tabpick','#slash','#typeWrap','#userPop','#wlpick','#outfloat'].forEach(sel=>hole($(sel)));
+  const sig=JSON.stringify({bands, holes});
+  if(sig===_lastDragSig) return;
+  _lastDragSig=sig;
   post({type:'dragRegions', bands:bands, holes:holes});
 }
-let _dragRegionsQueued=false;
 function amnPublishDragRegionsSoon(){
-  if(!SHELL||_dragRegionsQueued) return;
-  _dragRegionsQueued=true;
-  queueMicrotask(()=>{ _dragRegionsQueued=false; amnPublishDragRegions(); });
+  if(!SHELL || _dragRegionsRaf || _dragRegionsT) return;
+  const wait=60-(performance.now()-_dragRegionsAt);
+  const kick=()=>{
+    _dragRegionsRaf=requestAnimationFrame(()=>{
+      _dragRegionsRaf=0;
+      amnPublishDragRegions();
+    });
+  };
+  if(wait>0){
+    _dragRegionsT=setTimeout(()=>{ _dragRegionsT=0; kick(); }, wait);
+  }else{
+    kick();
+  }
+}
+/* 主动把最新 AMN.state() 推给原生壳：微任务合并 ＋ 指纹去重，无变化不发 IPC。 */
+let _lastNativeState='', _nativeStateQueued=false;
+function pushNativeState(){
+  if(!SHELL || _nativeStateQueued) return;
+  _nativeStateQueued=true;
+  queueMicrotask(()=>{
+    _nativeStateQueued=false;
+    if(!window.AMN || typeof window.AMN.state!=='function') return;
+    const s=AMN.state();
+    if(s===_lastNativeState) return;
+    _lastNativeState=s;
+    try{ post({type:'state', state:JSON.parse(s)}); }catch(e){}
+  });
 }
 if(SHELL){
   const dragWatch=new MutationObserver(amnPublishDragRegionsSoon);
   dragWatch.observe(document.body,{attributes:true,attributeFilter:['class']});
   const dragStrip=$('#tabstrip');
   if(dragStrip) dragWatch.observe(dragStrip,{subtree:true,childList:true,attributes:true,attributeFilter:['class','hidden','style']});
+  // 只观察 #panes 直接子元素增删，绝不观察整棵正文编辑子树；工具栏变化由对应更新点显式触发。
   const dragPanes=$('#panes');
-  if(dragPanes) dragWatch.observe(dragPanes,{subtree:true,childList:true,attributes:true,attributeFilter:['class']});
+  if(dragPanes) dragWatch.observe(dragPanes,{childList:true});
   ['#cfgWrap','#cmdkWrap','#qlwrap','#ctx','#tabpick','#slash','#typeWrap','#userPop','#wlpick','#outfloat','#onbDrag','#soloDrag'].forEach(sel=>{
     const el=$(sel); if(el) dragWatch.observe(el,{attributes:true,attributeFilter:['class','style']});
   });
-  addEventListener('resize', amnPublishDragRegionsSoon);
-  if(window.ResizeObserver&&dragStrip) new ResizeObserver(amnPublishDragRegionsSoon).observe(dragStrip);
   amnPublishDragRegions();
   // 窗口还没摆到屏幕上时，第一次量到的矩形可能是空的。等真正画出来再报一次。
   requestAnimationFrame(amnPublishDragRegionsSoon);
@@ -3050,6 +3097,7 @@ function bnr(id, on){
   document.documentElement.style.setProperty('--bnr-h', (n*33)+'px');
   // 芯片跟着往下挪了，开着的浮层得重新贴上去（没开着这一句自己就返回）
   placeUserPop();
+  amnPublishDragRegionsSoon();
 }
 
 /* 写死在 <body> 里的那些字。键＝trim 并把连续空白压成一个空格之后的原文；
@@ -3451,6 +3499,7 @@ function closeUserPop(){
   const p=$('#userPop'); if(!p || !p.classList.contains('on')) return;
   p.classList.remove('on');
   const b=$('#userChip'); if(b) b.setAttribute('aria-expanded','false');
+  pushNativeState();
 }
 /* 当前库：壳注入的绝对路径优先，浏览器里退回 /__status 的库根。 */
 function vaultPath(){ return String(window.__AMN_VAULT_PATH__ || LIBROOT || ''); }
@@ -3758,6 +3807,7 @@ const SHELL_LANG_PREF = (SHELL && ['auto','zh-Hans','zh-HK','en'].indexOf(window
   ? window.__AMN_LANG_PREF__ : null;
 if(SHELL_LANG_PREF && PREF.lang!==SHELL_LANG_PREF){ PREF.lang=SHELL_LANG_PREF; savePref(); }
 
+let _lastThemeIPC='';
 function applyPref(){
   // 每个标签一份正文，设置对所有已开的标签一起生效
   $$('#panes .md').forEach(d=>{
@@ -3784,7 +3834,13 @@ function applyPref(){
     const s=fpearlSrc(im.dataset.k);
     if(im.getAttribute('src')!==s) im.src=s;
   });
-  if(SHELL) post({type:'theme', value:PREF.theme, accent:PREF.accent});
+  if(SHELL){
+    const tsig=PREF.theme+'|'+PREF.accent;
+    if(tsig!==_lastThemeIPC){
+      _lastThemeIPC=tsig;
+      post({type:'theme', value:PREF.theme, accent:PREF.accent});
+    }
+  }
   syncPrefControls();
 }
 /* 版式与外观的控件住在设置页「阅读与外观」那一段里，页没开就没有这些节点。
@@ -3817,6 +3873,12 @@ function syncPrefControls(){
   // 字重只对苹方-港有意义（别的字体没有六个真字面），整行跟着字体走。
   const fwr=$('#cfgFwRow'); if(fwr) fwr.hidden = PREF.font!=='f-hk';
   const mh=$('#cfgMingHint'); if(mh) mh.hidden = !mingMissing();
+  const lh=$('#cfgLh');
+  if(lh){
+    lh.value=PREF.lh;
+    lh.style.setProperty('--pct', (Math.max(0, Math.min(100, ((PREF.lh-160)/40)*100))).toFixed(1)+'%');
+    const lhv=$('#cfgLhV'); if(lhv) lhv.textContent=(PREF.lh/100).toFixed(2);
+  }
   const tc=$('#cfgToc');
   if(tc){
     /* 显示的是「左边此刻是不是大纲」，所以关联开着时它就该是关的——
@@ -3824,12 +3886,6 @@ function syncPrefControls(){
     const on=ST.toc!==false && !REL_ON;
     tc.classList.toggle('on', on);
     tc.setAttribute('aria-checked', on?'true':'false');
-  }
-  const cq=$('#cfgChips');
-  if(cq){
-    const on=ST.chipsOpen!==false;
-    cq.classList.toggle('on', on);
-    cq.setAttribute('aria-checked', on?'true':'false');
   }
   const rb=$('#rstPref');
   if(rb) rb.disabled = RESETTABLE.every(k=>PREF[k]===DEF_PREF[k]);
@@ -3972,30 +4028,62 @@ const MD_ENT = {'`':'&#96;','*':'&#42;','~':'&#126;','[':'&#91;',']':'&#93;','<'
 const MD_ENT_REV = {'96':'`','42':'*','126':'~','91':'[','93':']','60':'<','62':'>','41':')','38':'&','33':'!'};
 
 /* 表格里的竖线会把一格拆成两格。只在切表格行时把 \| 当成「这一格里的竖线」，
-   正文里的反斜杠一律不动。 */
+   正文里的反斜杠一律不动。行中与尾随 | 均按紧前连续 \ 的奇偶性判转义：
+   奇数去掉最后一根 \ 当字面 |，偶数正常作列分隔符 / 去表尾 |。 */
 function splitRow(r){
   let s = String(r||'').trim();
   if(s.charAt(0)==='|') s = s.slice(1);
-  if(s.charAt(s.length-1)==='|' && s.charAt(s.length-2)!=='\\') s = s.slice(0,-1);
+  if(s.charAt(s.length-1)==='|'){
+    let bs = 0;
+    for(let k=s.length-2; k>=0 && s.charAt(k)==='\\'; k--) bs++;
+    if(bs%2===0) s = s.slice(0,-1);
+  }
   const cells = [];
   let cur = '';
   for(let i=0;i<s.length;i++){
-    if(s.charAt(i)==='\\' && s.charAt(i+1)==='|'){ cur += '|'; i++; continue; }
-    if(s.charAt(i)==='|'){ cells.push(cur.trim()); cur = ''; continue; }
+    if(s.charAt(i)==='|'){
+      let bs = 0;
+      for(let k=cur.length-1; k>=0 && cur.charAt(k)==='\\'; k--) bs++;
+      if(bs%2===1){ cur = cur.slice(0,-1) + '|'; continue; }
+      cells.push(cur.trim()); cur = ''; continue;
+    }
     cur += s.charAt(i);
   }
   cells.push(cur.trim());
   return cells;
 }
 
+/* 严格剥离文首 YAML frontmatter（md2html 与 firstHeading 共用）：
+   第一行必须是整行 ---[ \t]*\n，结束行必须是整行 ---[ \t]*(?:\n|$)，
+   且中间块为空或每行符合 YAML 风格并至少含一条 key: 键值对，防止文首两条 --- 分隔线吞正文。 */
+function splitFrontmatter(src){
+  const s = String(src==null?'':src).replace(/\r\n/g,'\n');
+  if(!/^---[ \t]*\n/.test(s)) return {body:s, off:0};
+  const nl0 = s.indexOf('\n');
+  const rest = s.slice(nl0+1);
+  const m = /(?:^|\n)---[ \t]*(?:\n|$)/.exec(rest);
+  if(!m) return {body:s, off:0};
+  const inner = rest.slice(0, m.index);
+  if(inner.trim()){
+    const ls = inner.split('\n');
+    const kvRe = /^(?:[^\s:#][^:\n]*|"[^"\n]+"|'[^'\n]+'):(?:[ \t]|$)/;
+    const yamlLine = l => /^\s*$/.test(l) || /^\s*#/.test(l) || kvRe.test(l) || /^(?:[ \t]+\S|-\s+|-$)/.test(l);
+    if(!ls.some(l=>kvRe.test(l)) || !ls.every(yamlLine)) return {body:s, off:0};
+  }
+  const cut = nl0 + 1 + m.index + m[0].length;
+  const off = s.slice(0, cut).split('\n').length - (s.charAt(cut-1)==='\n' ? 1 : 0);
+  return {body:s.slice(cut), off};
+}
+
 /* 段落若整行长得像标题、列表、引用、分隔线、代码围栏，写回去会被当成那种块。
-   行首加一个零宽空格当记号，渲染时剥掉，屏幕上仍是原来那一行字。 */
+   行首加一个零宽空格当记号，渲染时剥掉，屏幕上仍是原来那一行字。
+   对 #、>、分隔线均覆盖前导空白（含中文全角空格 \u3000）。 */
 function isStructLine(line){
   const s = String(line||'');
-  return /^(#{1,6})\s/.test(s)
-    || /^>/.test(s)
+  return /^\s*(#{1,6})\s/.test(s)
+    || /^\s*>/.test(s)
     || !!fenceOpen(s)
-    || /^([-*_])\s*\1\s*\1[\s\-*_]*$/.test(s)
+    || /^\s*([-*_])\s*\1\s*\1[\s\-*_]*$/.test(s)
     || LIRE.test(s);
 }
 /* 代码围栏（CommonMark 口径）：``` 或 ~~~，三个起；反引号围栏后面的语言串里不能再有
@@ -4094,6 +4182,23 @@ function inl(t, base){
   // （地址里写成 &#41; 的 )，不还原的话 resolveRef 拿到的是占位符，href/src 编出一串乱码）
   const raw = x => String(x).replace(/\uE000(\d+)\uE000/g, (m,n)=>'`'+(code[+n]||'')+'`')
                             .replace(/\uE001(\d+)\uE001/g, (m,n)=>esc(lit[+n]||''));
+  // 行内格式与 data-amn 兜底展开：链接内部先单独跑一遍再连同 </a> 整体 keep 占位保护，
+  // 避免链接内外各含单个 * / ~~ 时跨过 </a> 交叉错配。
+  const fmtInl = x => x
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/~~([^~]+)~~/g, '<del>$1</del>')
+    .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
+    .replace(/&lt;br\s*\/?&gt;/gi, '<br>')
+    .replace(/\uE002(\d+)\uE002/g, (m,n)=>{
+      const a = amn[+n];
+      if(!a) return '';
+      if(a.tag==='code'){
+        // 单趟正则替换，避免先解 &#38; 再把 &#38;#60; 二次解成 <
+        const dec = a.inner.replace(/&#(38|60|62);/g, (_,k)=>k==='38'?'&':k==='60'?'<':'>');
+        return `<code>${esc(dec)}</code>`;
+      }
+      return `<${a.tag}>${inl(a.inner, base)}</${a.tag}>`;
+    });
   s = esc(s)
     .replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (m,a,u)=>{
       a = raw(a); u = raw(u);
@@ -4103,22 +4208,11 @@ function inl(t, base){
     })
     .replace(/\[([^\]]+)\]\(([^)]+)\)/g, (m,a,u)=>{
       u = raw(u);
-      return keep(`<a href="${esc(resolveRef(u,base,false))}" data-u="${u}" target="_blank" rel="noopener">`)+a+'</a>';
+      const inner = fmtInl(a).replace(/\uE003(\d+)\uE003/g, (_,n)=>tag[+n]||'');
+      return keep(`<a href="${esc(resolveRef(u,base,false))}" data-u="${u}" target="_blank" rel="noopener">${inner}</a>`);
     })
-    .replace(/\[\[([^\[\]\n]{1,80})\]\]/g, (m,n)=>{ n = raw(n); return keep(`<a class="wl" data-wl="${n}">${n}</a>`); })
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/~~([^~]+)~~/g, '<del>$1</del>')
-    .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
-    .replace(/&lt;br\s*\/?&gt;/gi, '<br>')
-    .replace(/\uE002(\d+)\uE002/g, (m,n)=>{
-      const a = amn[+n];
-      if(!a) return '';
-      if(a.tag==='code'){
-        const raw = a.inner.replace(/&#38;/g,'&').replace(/&#60;/g,'<').replace(/&#62;/g,'>');
-        return `<code>${esc(raw)}</code>`;
-      }
-      return `<${a.tag}>${inl(a.inner, base)}</${a.tag}>`;
-    })
+    .replace(/\[\[([^\[\]\n]{1,80})\]\]/g, (m,n)=>{ n = raw(n); return keep(`<a class="wl" data-wl="${n}">${n}</a>`); });
+  s = fmtInl(s)
     .replace(/\uE003(\d+)\uE003/g, (m,n)=>tag[+n]||'')
     .replace(/\uE000(\d+)\uE000/g, (m,n)=>`<code>${code[+n]||''}</code>`)
     .replace(/\uE001(\d+)\uE001/g, (m,n)=>esc(lit[+n]||''));
@@ -4157,13 +4251,10 @@ function md2html(src, base, off0){
   // frontmatter 剥掉不渲染，但要记住剥了几行。块级就地编辑靠行号把改动切回原文，
   // 这个偏移丢了，改一段正文就会写到别的地方去。
   let off = off0 || 0;
-  if (off0===undefined && src.startsWith('---')){
-    const e = src.indexOf('\n---',3);
-    if (e!==-1){
-      const cut = src.indexOf('\n', e+1)+1;
-      off = src.slice(0, cut).split('\n').length - 1;
-      src = src.slice(cut);
-    }
+  if (off0===undefined){
+    const fm = splitFrontmatter(src);
+    off = fm.off;
+    src = fm.body;
   }
   /* 行内规则在 inl()。这里绑上这份文档的目录，图片和链接的相对路径才解得对。
      data-u 记源码里原来那串地址：渲染时要解成库根下的路径图才出得来，
@@ -4214,7 +4305,7 @@ function md2html(src, base, off0){
     if(/^\s*\|/.test(l)){
       push(`<p>${inlB(trimKeepWide(l))}</p>`, s0, i); i++; continue;   // 全角空格留着（同段落）
     }
-    const h=l.match(/^(#{1,6})\s+(.*)$/);
+    const h=l.match(/^ {0,3}(#{1,6})\s+(.*)$/);
     // 标题 id 走一个只增不减、跨渲染不重置的全局号。
     // 不能用「第几个标题」——收起编辑框时只重渲染中间一段，计数器会从 0 重来，撞号。
     // 也不能用行号——行号会随编辑平移，data-l0 平移得了、已经写死在 id 里的平移不了，
@@ -4241,7 +4332,7 @@ function md2html(src, base, off0){
     }
     if(l.trim()){const b=[];
       while(i<L.length&&L[i].trim()
-            &&!/^\s*(\||#{1,6}\s|>)/.test(L[i]) &&!fenceAt(L, i)
+            &&!/^\s*(\||>)/.test(L[i]) &&!/^ {0,3}#{1,6}\s/.test(L[i]) &&!fenceAt(L, i)
             &&!LIRE.test(L[i])
             &&!/^\s*([-*_])\s*\1\s*\1[\s\-*_]*$/.test(L[i])){
         const u=unguardLine(L[i]);
@@ -4369,23 +4460,33 @@ function inlMd(node, opt){
     if(brk){ brk = false; out += '<br>'; if(t === 'BR') return; }
     if(t === 'BR'){ out += '<br>'; return; }
     if(t === 'IMG'){
-      const alt = (n.getAttribute('alt')||'').replace(/\]/g,'&#93;');
+      let alt = (n.getAttribute('alt')||'').replace(/\]/g,'&#93;');
       // 地址里的 ) 写成 &#41;（同链接），不然 ![a](x(1).png) 在第一个 ) 就断了
-      out += `![${alt}](${wellFormed(n.dataset.u || n.getAttribute('src') || '').replace(/\)/g,'&#41;')})`;
+      let u = wellFormed(n.dataset.u || n.getAttribute('src') || '').replace(/\)/g,'&#41;');
+      if(opt.table){ alt = alt.replace(/\|/g, '\\|'); u = u.replace(/\|/g, '\\|'); }
+      out += `![${alt}](${u})`;
       return;
     }
     // 「图片没找到」之类界面换出来的提示不是正文，一个字都不写（自检会把这一块判成存不进）
     if(t === 'SPAN' && n.classList.contains('imgbad')) return;
     if(t === 'A'){
-      // 前面紧挨着一个字面的「!」：写成 &#33;，不然「![字](地址)」被认成图片（「![[名]]」在
-      // Obsidian 里是嵌入）
-      if(/!$/.test(out)) out = out.slice(0, -1) + '&#33;';
       // [[题名]] 原样写回，别把它降级成普通链接——那会把「按名找」变成死路径
-      if(n.dataset.wl!==undefined){ out += `[[${n.dataset.wl}]]`; return; }
+      if(n.dataset.wl!==undefined){
+        if(/!$/.test(out)) out = out.slice(0, -1) + '&#33;';
+        let wl = String(n.dataset.wl);
+        if(opt.table) wl = wl.replace(/\|/g, '\\|');
+        out += `[[${wl}]]`;
+        return;
+      }
       const text = inlMd(n, Object.assign({}, opt, {link:true}));
+      // 空链接壳（如 <a><br></a> 或 <a></a>）：绝不输出会被渲染器当字面的 [](url)
+      if(!text) return;
+      // 前面紧挨着一个字面的「!」：写成 &#33;，不然「![字](地址)」被认成图片
+      if(/!$/.test(out)) out = out.slice(0, -1) + '&#33;';
       // 地址里混进半个 emoji（孤立代理项）：渲染时 encodeURIComponent 会抛，整块反解失败
-      const u = wellFormed(n.dataset.u || n.getAttribute('href') || '');
-      out += `[${text}](${String(u).replace(/\)/g,'&#41;')})`;
+      let u = wellFormed(n.dataset.u || n.getAttribute('href') || '').replace(/\)/g,'&#41;');
+      if(opt.table) u = u.replace(/\|/g, '\\|');
+      out += `[${text}](${u})`;
       return;
     }
     if(t === 'CODE'){
@@ -4480,7 +4581,7 @@ function blkMdRaw(el, opt){
     // 原来是 ~~~ 的照旧用 ~~~（同样挑得比内容里的 ~ 串长）
     const ch = el.dataset.fc === '~' ? '~' : '`';
     let n = 3;
-    (body.match(ch === '~' ? /^[ \t]*~{3,}/gm : /^[ \t]*`{3,}/gm) || []).forEach(x => { n = Math.max(n, x.trim().length + 1); });
+    (body.match(ch === '~' ? /^\s*~{3,}/gm : /^\s*`{3,}/gm) || []).forEach(x => { n = Math.max(n, x.trim().length + 1); });
     const f = ch.repeat(n);
     return f + (el.dataset.lang || '') + '\n' + body + '\n' + f;
   }
@@ -4809,9 +4910,11 @@ function plainMd(el){
         out += `[[${n.dataset.wl}]]`; return;
       }
       if(t==='A' && (n.hasAttribute('data-u') || n.hasAttribute('href'))){
+        const text = inline(n);
+        if(!text) return;
         if(/!$/.test(out)) out = out.slice(0, -1) + '&#33;';
         const u = wellFormed(n.getAttribute('data-u') ?? n.getAttribute('href') ?? '');
-        out += '[' + inline(n) + '](' + u.replace(/\)/g,'&#41;') + ')';
+        out += '[' + text + '](' + u.replace(/\)/g,'&#41;') + ')';
         return;
       }
       out += inline(n);
@@ -5020,6 +5123,12 @@ function setPaneMode(t){
     if(!html){ try{ ifr.removeAttribute('src'); ifr.src='about:blank'; }catch(e){} }
   }
   if(box) box.hidden=!pg;
+  if(t.id===curTab) amnPublishDragRegionsSoon();
+}
+function revokeTabBlobs(t){
+  if(!t || !t.blobs || !t.blobs.length) return;
+  t.blobs.forEach(u=>{ try{ URL.revokeObjectURL(u); }catch(e){} });
+  t.blobs.length=0;
 }
 function flashLoad(){
   const el=$('#loadbar'); if(!el) return;
@@ -5088,6 +5197,7 @@ async function loadEntry(t){
   if(!t) return;
   closeType();
   if(HM_SORTM.tab===t.id) homeSortClose(false);
+  revokeTabBlobs(t);
   const e=ensureStack(t);
   applyEntry(t, e);
   setPaneMode(t);
@@ -5174,6 +5284,7 @@ function isPageKind(k){ return k==='start'||k==='search'||k==='folder'||k==='pin
 function paintPage(t, opt){
   const p=paneOf(t); if(!p) return;
   const box=p.querySelector('.pagebox'); if(!box) return;
+  t.hdirty=false;
   const k=kindOfTab(t);
   const quiet=!!(opt&&opt.quiet);
   const y=quiet ? box.scrollTop : 0;
@@ -5188,9 +5299,13 @@ function paintPage(t, opt){
   t.htop=false;
   if(HM_SORTM.tab===t.id) homeSortPlace();     // 开着排序菜单时被重画：按钮换了新节点，菜单重新对齐（不是开始页了就收）
 }
-/* 收藏或筛选变了就地重画：滚动位置留住，也不再放一遍淡入。 */
+/* 收藏或筛选变了就地重画：只立即重画当前激活的页面标签，后台标签标脏，切回来再画。 */
 function repaintPages(){
-  TABS.forEach(t=>{ if(isPageKind(kindOfTab(t))) paintPage(t, {quiet:true}); });
+  TABS.forEach(t=>{
+    if(!isPageKind(kindOfTab(t))) return;
+    if(t.id===curTab) paintPage(t, {quiet:true});
+    else t.hdirty=true;
+  });
 }
 
 /* ── 收藏 ────────────────────────────────
@@ -6099,6 +6214,7 @@ function homeClick(t, e){
    挂在 body 下、position:fixed，跟着那颗排序按钮摆。HM_SORTM.tab＝哪个开始页标签开的（'' ＝没开）。
    收起：点菜单外面、Esc（壳里 Esc 进不了网页，走 AMN.escape）、焦点出了菜单、切标签、这个标签换页（loadEntry）。 */
 var HM_SORTM={tab:'', el:null};   // var：同 HM_LAST，showTab、paintPage 在前面也可能先用到
+const _onHomeSortScroll = ()=>homeSortPlace();
 function homeSortBtn(){
   const t=TABS.find(x=>x.id===HM_SORTM.tab), p=t && paneOf(t);
   return p ? p.querySelector('.hm-sortb') : null;
@@ -6118,6 +6234,7 @@ function homeSortOpen(t, btn){
   });
   document.body.appendChild(m);
   HM_SORTM.tab=t.id; HM_SORTM.el=m;
+  addEventListener('scroll', _onHomeSortScroll, true);
   btn.setAttribute('aria-expanded','true');
   homeSortReveal(btn);                          // 按钮只露出一截时点的：先让它整颗进来，不然下面一摆就被「被裁掉就收」收走
   homeSortPlace();
@@ -6169,6 +6286,7 @@ function homeSortClose(focusBtn){
   const m=HM_SORTM.el; if(!m) return false;
   const b=homeSortBtn();
   HM_SORTM.el=null; HM_SORTM.tab='';
+  removeEventListener('scroll', _onHomeSortScroll, true);
   m.remove();
   if(b){ b.setAttribute('aria-expanded','false'); if(focusBtn) b.focus(); }
   return true;
@@ -6682,11 +6800,14 @@ function drawTabs(){
 /* 标签身份两案的自动切换（§4b.5）：单条标签窄到 110px 以下时，
    色点占掉的那 12px 就抢走了标题最后二十来个像素——整条退成顶部 2px 色条。
    回去的门槛抬到 122px，免得刚好卡在边界上来回抖。 */
-function nbTabStyle(bar, tabs){
+function nbTabStyle(bar, tabs, estW){
   if(!NB.multi){ bar.classList.remove('nb-dot','nb-bar'); return; }
-  const vis=tabs.filter(el=>!el.hidden);
-  if(!vis.length){ bar.classList.add('nb-dot'); bar.classList.remove('nb-bar'); return; }
-  const w=Math.min(...vis.map(el=>el.getBoundingClientRect().width));
+  const w = (typeof estW==='number' && estW>0) ? estW : (()=>{
+    const vis=tabs.filter(el=>!el.hidden);
+    if(!vis.length) return -1;
+    return Math.min(...vis.map(el=>el.getBoundingClientRect().width));
+  })();
+  if(w<0){ bar.classList.add('nb-dot'); bar.classList.remove('nb-bar'); return; }
   if(!w) return;                                  // 还没上屏，量不出来
   const isBar=bar.classList.contains('nb-bar');
   const next = isBar ? (w < 122) : (w < 110);
@@ -6699,46 +6820,87 @@ function layoutTabs(){
   const tabs=[...bar.querySelectorAll('.tab')];
   const more=$('#tabmore');
   if(!tabs.length || !more) return;
-  tabs.forEach(el=>{ el.hidden=false; });
-  bar.classList.remove('has-more');
-  nbTabStyle(bar, tabs);
 
-  const fits=()=>{
-    const vis=tabs.filter(el=>!el.hidden);
-    if(!vis.length) return true;
+  // 单次读：一次量完栏宽、保留宽与标签最小/最大宽，后面纯 JS 算术，零循环强制重排。
+  const strip=$('#tabstrip');
+  const barCs=getComputedStyle(bar);
+  const gap=parseFloat(barCs.columnGap || barCs.gap) || 4;
+  const barPad=(parseFloat(barCs.paddingLeft)||0)+(parseFloat(barCs.paddingRight)||0);
+  let avail=0;
+  if(strip){
+    const sRect=strip.getBoundingClientRect();
+    if(!sRect.width) return;                      // 还没上屏，量不出来
+    const sCs=getComputedStyle(strip);
+    const sPad=(parseFloat(sCs.paddingLeft)||0)+(parseFloat(sCs.paddingRight)||0);
+    const sGap=parseFloat(sCs.columnGap || sCs.gap) || 5;
+    const sInner=sRect.width-sPad;
+    const nav=strip.querySelector('.navgrp');
+    const rgrp=strip.querySelector('.rightgrp');
+    const plus=$('#tabplus');
+    const navW=nav ? nav.offsetWidth : 0;
+    const rightW=rgrp ? rgrp.offsetWidth : 0;
+    const plusW=plus ? plus.offsetWidth : 0;
+    const cluster=$('#tabcluster');
+    const cCs=cluster ? getComputedStyle(cluster) : null;
+    const cGap=cCs ? (parseFloat(cCs.columnGap || cCs.gap) || 5) : 5;
+    const clusterMax=Math.min(Math.max(120, sInner-170), sInner-navW-rightW-8-sGap*3);
+    avail=Math.max(0, clusterMax-plusW-cGap-barPad);
+  }else{
     const br=bar.getBoundingClientRect();
-    const padR=parseFloat(getComputedStyle(bar).paddingRight)||0;
-    const moreW=bar.classList.contains('has-more') ? more.offsetWidth+4 : 0;
-    const limit=br.right-padR-moreW+1;
-    return vis.every(el=>{
-      const r=el.getBoundingClientRect();
-      // 负边距让标签叠在一起，右边会探出栏外一截（给凹角用），不算溢出。
-      const hang=Math.min(0, parseFloat(getComputedStyle(el).marginRight)||0);
-      if(r.right+hang>limit) return false;
-      if(vis.length===1) return true;
-      return r.width>=79;
-    });
-  };
-  if(fits()){ if(tabPickOn()) closeTabPick(); return; }
-
-  bar.classList.add('has-more');
-  void more.offsetWidth;
-  const cur=tabs.find(el=>el.dataset.id===curTab);
-  const idx=cur?tabs.indexOf(cur):0;
-  /* 有冲突的标签跟当前标签一样留在条上，不收进「其余 N 份」：它标签上那颗黄点是这篇撞冲突唯一常驻的提示（审查 P1-1） */
-  const hideOrder=[...tabs.slice(idx+1).reverse(), ...tabs.slice(0, idx)].filter(el=>!el.classList.contains('conflict'));
-  let n=0;
-  more.querySelector('.n').textContent='1';
-  for(const el of hideOrder){
-    if(fits()) break;
-    el.hidden=true; n++;
-    more.querySelector('.n').textContent=String(n);
+    if(!br.width) return;
+    avail=Math.max(0, br.width-barPad);
   }
-  if(!n){ bar.classList.remove('has-more'); if(tabPickOn()) closeTabPick(); return; }
-  more.querySelector('.n').textContent=String(n);
-  more.title=TR('其余 {n} 份',{n});
-  more.setAttribute('aria-label', TR('其余 {n} 份',{n}));
-  nbTabStyle(bar, tabs);                          // 收完之后剩下那几条可能又宽回来了
+  const tabCs=getComputedStyle(tabs.find(el=>!el.hidden) || tabs[0]);
+  const baseMinW=Math.max(79, parseFloat(tabCs.minWidth)||96);
+  const baseMaxW=parseFloat(tabCs.maxWidth)||210;
+  const hang=Math.min(0, parseFloat(tabCs.marginRight)||0);
+  const moreCurW=bar.classList.contains('has-more') ? more.offsetWidth : 0;
+
+  // 纯 JS 算术决定要收进「其余 N 份」的标签集合
+  const N=tabs.length;
+  const effMin=Math.max(79, baseMinW+hang);
+  const totalMin=N*effMin + gap*Math.max(0, N-1);
+  const hideSet=new Set();
+  let visCount=N;
+  let availFinal=avail;
+  if(N>1 && totalMin > avail+1){
+    const cur=tabs.find(el=>el.dataset.id===curTab);
+    const idx=cur ? tabs.indexOf(cur) : 0;
+    /* 有冲突的标签跟当前标签一样留在条上，不收进「其余 N 份」：它标签上那颗黄点是这篇撞冲突唯一常驻的提示（审查 P1-1） */
+    const hideOrder=[...tabs.slice(idx+1).reverse(), ...tabs.slice(0, idx)].filter(el=>!el.classList.contains('conflict'));
+    const moreBase=Math.max(38, moreCurW)+4+gap;
+    for(const el of hideOrder){
+      const estMore=moreBase + (hideSet.size>=9 ? 6 : 0);
+      const limit=Math.max(0, avail-estMore);
+      if(visCount<=1 || (visCount*effMin + gap*Math.max(0, visCount-1)) <= limit+1) break;
+      hideSet.add(el);
+      visCount--;
+    }
+    if(hideSet.size){
+      availFinal=Math.max(0, avail-(moreBase+(hideSet.size>=10?6:0)));
+    }
+  }
+
+  // 单次批量写
+  tabs.forEach(el=>{
+    const h=hideSet.has(el);
+    if(el.hidden!==h) el.hidden=h;
+  });
+  const n=hideSet.size;
+  if(!n){
+    if(bar.classList.contains('has-more')) bar.classList.remove('has-more');
+    if(tabPickOn()) closeTabPick();
+  }else{
+    if(!bar.classList.contains('has-more')) bar.classList.add('has-more');
+    const numEl=more.querySelector('.n');
+    const ns=String(n);
+    if(numEl && numEl.textContent!==ns) numEl.textContent=ns;
+    const lbl=TR('其余 {n} 份',{n});
+    if(more.title!==lbl) more.title=lbl;
+    if(more.getAttribute('aria-label')!==lbl) more.setAttribute('aria-label', lbl);
+  }
+  const estW=visCount>0 ? Math.min(baseMaxW, Math.max(effMin, (availFinal-gap*Math.max(0, visCount-1))/visCount)) : 0;
+  nbTabStyle(bar, tabs, estW);
 }
 
 function tabPickOn(){ const p=$('#tabpick'); return !!(p && p.classList.contains('on')); }
@@ -6746,6 +6908,7 @@ function closeTabPick(){
   const p=$('#tabpick');
   if(p){ p.classList.remove('on'); p.style.display=''; p.style.visibility=''; }
   const m=$('#tabmore'); if(m){ m.classList.remove('open'); m.setAttribute('aria-expanded','false'); }
+  pushNativeState();
 }
 function toggleTabPick(){ tabPickOn() ? closeTabPick() : openTabPick(); }
 function openTabPick(){
@@ -6843,6 +7006,7 @@ function syncTabDirty(){
 
 function showTab(id){
   const t=TABS.find(x=>x.id===id); if(!t) return;
+  hideFmt(); hideSlash();
   closeUserPop();
   const prev=active();
   if(prev && prev.id!==id && prev.editing) flushSave(prev);   // 切文档强制落盘
@@ -6851,18 +7015,24 @@ function showTab(id){
   curTab=id;
   if(isStartTab(t)) HM_LAST=id;      // 云和 showInHome 回「上次待过的那个开始页」
   $$('#panes .pane').forEach(p=>p.classList.toggle('on', p.id==='pane-'+id));
-  /* 开始页留着以后，别处打开过文件再切回来，「最近打开」和「上次停在」得跟上：
-     上次画完之后 ST.recents 变过才悄悄重画（滚动、焦点留着），没变不动。 */
+  /* 后台隐藏的页面标签在树刷新或收藏变化时只置脏标记 t.hdirty，切回该标签时再静默重画；
+     开始页若 ST.recents 变过也一并悄悄重画，随后还原离开前记下的滚动位置。 */
+  const tk=kindOfTab(t), tp=paneOf(t);
+  if(isPageKind(tk) && (t.hdirty || (tk==='start' && t.hrec!=null && t.hrec!==homeRecSig()))){
+    const quiet = tk!=='start' || !!(tp && tp.querySelector('.hm-home'));
+    paintPage(t, quiet ? {quiet:true} : undefined);
+  }
   if(isStartTab(t)) homeBackScroll(t);
   if(isStartTab(t) && t.hseesel) homeSeeSel(t);  // 藏着时换过排序：选中的那行挪出了可视范围就滚到看得见
-  if(isStartTab(t) && t.hrec!=null && t.hrec!==homeRecSig()) paintPage(t, {quiet:true});
   growAllEd();                       // 藏着时换过字的源码框（别的标签里点了「改用对方的」）这时才量得出高度，不量下半截被裁掉
   // 编辑区的判据看的是 #doc，所以 id 跟着当前这一份走
   $$('#panes .md').forEach(m=>m.removeAttribute('id'));
-  const md=paneOf(t) && paneOf(t).querySelector('.md');
+  const md=tp && tp.querySelector('.md');
   if(md) md.id='doc';
   drawTabs(); buildToc(); syncRel(); syncProg(); syncBar(); syncChrome();
   syncConflict();                    // 冲突横幅只跟眼前这篇：切过来才挂出它自己的，切走就收（A1）
+  amnPublishDragRegionsSoon();
+  pushNativeState();
   pushState();
 }
 
@@ -6919,11 +7089,17 @@ async function closeTab(id, opt){
   const i=TABS.indexOf(t); if(i<0) return true;
   /* 干净的编辑态：没什么要存，收掉定时器就行。还挂着冲突（改回了原样、不脏）的也一样：冲突跟着标签一起了结，
      不然横幅还绑着这个关掉的标签（O-12）。重试计时也收掉，别对着关掉的标签再发 */
-  if(t.editing){ clearTimeout(t.autoT); t.autoT=null; clearTimeout(t.retryT); t.retryT=null; t.conflict=null; }
+  if(t.editing){ unwatch(t); undoClear(t); clearTimeout(t.autoT); t.autoT=null; clearTimeout(t.retryT); t.retryT=null; t.conflict=null; }
+  clearTimeout(t._wcT); t._wcT=null;
   if(!(opt && opt.forget)) rememberClosed(t);
   if(HM_SORTM.tab===id) homeSortClose(false);  // 排序菜单开在这个标签上：先收，别留在 body 上
-  const p=paneOf(t); if(p) p.remove();
-  if(t.blobs) t.blobs.forEach(u=>{ try{ URL.revokeObjectURL(u); }catch(e){} });
+  const p=paneOf(t);
+  if(p){
+    const ifr=p.querySelector('.htmlframe');
+    if(ifr){ try{ ifr.src='about:blank'; }catch(e){} }
+    p.remove();
+  }
+  revokeTabBlobs(t);
   REL_OPEN.delete(t.id);                     // 关联面板的展开态跟着这个标签一起走
   /* 文档历史同理，只是键带了路径：一个标签开过几篇就有几个键，前缀扫一遍全删。
      tabSeq 只增不减、id 不回收，不扫也不会串味，但一个长会话里会越攒越多。 */
@@ -7061,6 +7237,9 @@ function fitPathChip(chip){
   const body=chip.querySelector('.pc-body'); if(!body) return;
   let segs=[]; try{ segs=JSON.parse(chip.dataset.segs||'[]'); }catch(e){}
   if(!segs.length) return;
+  const rawSegs=chip.dataset.segs||'';
+  const cw=body.clientWidth;
+  if(cw && chip._fitKey===rawSegs+'@'+cw) return;
   const paint=(from, tight)=>{
     let h = from>0 ? `<span class="pc-seg">…</span><span class="pc-sep">›</span>` : '';
     segs.slice(from).forEach((sg,i,arr)=>{
@@ -7071,11 +7250,35 @@ function fitPathChip(chip){
     body.classList.toggle('tight', !!tight);
     body.innerHTML=h;
   };
-  for(let from=0; from<segs.length; from++){
-    paint(from, from===segs.length-1);            // 最后一轮放开文件名，让它自己打省略号
-    if(!body.clientWidth) return;                 // 还没上屏，量不出来，下一帧再说
-    if(body.scrollWidth<=body.clientWidth+1) return;
+  paint(0, segs.length===1);
+  const avail=body.clientWidth;
+  if(!avail){ chip._fitKey=''; return; }          // 还没上屏，量不出来，下一帧再说
+  if(segs.length===1 || body.scrollWidth<=avail+1){
+    chip._fitKey=rawSegs+'@'+avail;
+    return;
   }
+  // 单次读出所有段宽和分隔符宽，纯 JS 算术直接算出要跳过的左边段数，避免循环内反复重排。
+  const gap=parseFloat(getComputedStyle(body).columnGap || getComputedStyle(body).gap) || 6;
+  const segEls=[...body.querySelectorAll('.pc-seg')];
+  const sepEl=body.querySelector('.pc-sep');
+  const sepW=(sepEl ? sepEl.offsetWidth : 6) + gap*2;
+  const segWs=segEls.map(el=>el.offsetWidth);
+  const ellW=14 + sepW;                           // 「… ›」预估宽度
+  let chosen=segs.length-1;
+  for(let from=1; from<segs.length; from++){
+    let w=ellW;
+    for(let i=from; i<segs.length; i++){
+      w+=segWs[i] + (i<segs.length-1 ? sepW : 0);
+    }
+    if(w<=avail+1){ chosen=from; break; }
+  }
+  paint(chosen, chosen===segs.length-1);
+  // 兜底核对一次：若估算偏小几像素则向前多收一段
+  if(chosen<segs.length-1 && body.scrollWidth>body.clientWidth+1){
+    chosen++;
+    paint(chosen, chosen===segs.length-1);
+  }
+  chip._fitKey=rawSegs+'@'+body.clientWidth;
 }
 function refitPaths(){ $$('#panes .pane.on .pathchip').forEach(fitPathChip); }
 /* 单击整枚芯片＝拷贝路径（跟菜单「拷贝路径」一字不差）：尾部那枚图标换成对勾，
@@ -7169,39 +7372,50 @@ function drawDocBar(t){
     + `<span class="tip">${esc(withKbd(TR('关联'),'⌥⌘R',true))}</span></button>`;
   bar.innerHTML=olBtn + relBtn + pathChipHtml(t) + `<div class="dt-fill"></div>` + right;
   const chip=bar.querySelector('.pathchip');
-  fitPathChip(chip);
-  requestAnimationFrame(()=>fitPathChip(chip));
+  if(bar.clientWidth) fitPathChip(chip);
+  else requestAnimationFrame(()=>fitPathChip(chip));
   const hint=p.querySelector('.editor-hint');
   if(hint) hint.textContent = !t.editing ? ''
     : (src ? TR('直接改 Markdown，随时切回排版。')
            : TR('直接在正文里输入。选中一段文字，可以加粗、加链接；⌘ Z 撤销。'));
   paintSaveState(t);
-  if(t.id===curTab) syncRel();                  // 里头会接着跑 syncToc()
+  if(t.id===curTab){ syncRel(); amnPublishDragRegionsSoon(); }                  // 里头会接着跑 syncToc()
 }
 
 /* 保存状态 pill。状态源全是现成的：
    t.conflict（外部改过）／ t.pendingBad（自检拦下，正常编辑到不了，见 blockVerdict）／
    t.saving（请求在飞）／ t.saveErr（服务端拒写、请求没回来；会自己隔一会儿再试）／
    t.touched·t.autoT（有没有正在等落盘的改动）／ t.savedAt（这一趟最后一次写进
-   文件的时刻，没存过就是空）。 */
+   文件的时刻，没存过就是空）。先算出完整目标再比对，避免每次按键重复触发 DOM mutation。 */
 function paintSaveState(t){
   const p=t && paneOf(t); if(!p) return;
   const el=p.querySelector('.save-state'); if(!el) return;
-  el.className='save-state';
-  el.removeAttribute('title');
-  if(!t.editing){ el.textContent=''; return; }
-  if(t.pendingBad && t.pendingBad.length){
-    el.textContent=TR('有 {n} 处存不进 · 点看',{n:t.pendingBad.length}); el.classList.add('act'); return;
+  let cls='save-state', txt='', title='';
+  if(t.editing){
+    if(t.pendingBad && t.pendingBad.length){
+      txt=TR('有 {n} 处存不进 · 点看',{n:t.pendingBad.length}); cls='save-state act';
+    }else if(t.conflict){
+      txt=TR('有冲突 · 点看'); cls='save-state act';
+    }else if(t.saving){
+      txt=TR('正在保存…'); cls='save-state pending';
+    }else if(t.saveErr){
+      // 没存上：别停在「正在保存…」——那句话是在说谎，请求早就失败了
+      txt=TR('没存上 · 点重试'); cls='save-state act'; title=t.saveErr;
+    }else if(t.touched || t.autoT){
+      // 这里看 touched / autoT 两个便宜的标记，不调 dirty()——它每次都要把正文重新反解一遍，
+      // 而这一格是每敲一个字都要刷的。
+      txt=TR('正在编辑'); cls='save-state pending';
+    }else{
+      // 刚进编辑一个字都没动，说「已保存」是骗人的——这一趟根本还没写过文件。
+      txt = t.savedAt ? TR('已保存 {at}',{at:t.savedAt}) : TR('就绪');
+    }
   }
-  if(t.conflict){ el.textContent=TR('有冲突 · 点看'); el.classList.add('act'); return; }
-  if(t.saving){ el.textContent=TR('正在保存…'); el.classList.add('pending'); return; }
-  // 没存上：别停在「正在保存…」——那句话是在说谎，请求早就失败了
-  if(t.saveErr){ el.textContent=TR('没存上 · 点重试'); el.classList.add('act'); el.title=t.saveErr; return; }
-  // 这里看 touched / autoT 两个便宜的标记，不调 dirty()——它每次都要把正文重新反解一遍，
-  // 而这一格是每敲一个字都要刷的。
-  if(t.touched || t.autoT){ el.textContent=TR('正在编辑'); el.classList.add('pending'); return; }
-  // 刚进编辑一个字都没动，说「已保存」是骗人的——这一趟根本还没写过文件。
-  el.textContent = t.savedAt ? TR('已保存 {at}',{at:t.savedAt}) : TR('就绪');
+  let changed=false;
+  if(el.className!==cls){ el.className=cls; changed=true; }
+  if(el.textContent!==txt){ el.textContent=txt; changed=true; }
+  if(title){ if(el.getAttribute('title')!==title) el.setAttribute('title', title); }
+  else if(el.hasAttribute('title')) el.removeAttribute('title');
+  if(changed && t.id===curTab) amnPublishDragRegionsSoon();
 }
 function savePillClick(t){
   if(!t || !t.editing) return;
@@ -7241,7 +7455,28 @@ function drawDocMeta(t){
   const w=t.ext ? '' : fmtWhen(at);
   if(w) bits.push(TR('改于 {when}',{when:w}));
   bits.push(TR('{n} 字',{n}));
-  el.innerHTML=icon('doc',12)+bits.map(x=>`<span>${esc(x)}</span>`).join('<span>·</span>');
+  el.innerHTML=icon('doc',12)+bits.map((x,idx)=>idx===bits.length-1
+    ? `<span data-wc="1">${esc(x)}</span>` : `<span>${esc(x)}</span>`).join('<span>·</span>');
+}
+/* 编辑时实时更新字数：500ms 轻节流，只改已有文本节点，不重建整行 DOM。 */
+function syncDocWordCount(t){
+  const p=t && paneOf(t); if(!p || kindOfTab(t)!=='md') return;
+  const wc=p.querySelector('.doc-meta [data-wc]'); if(!wc) return;
+  let txt='';
+  if(p.classList.contains('src')){
+    const ed=p.querySelector('.ed');
+    txt=ed ? ed.value : '';
+  }else{
+    const md=p.querySelector('.md');
+    txt=md ? (md.textContent||'') : '';
+  }
+  const n=txt.replace(/\s/g,'').length;
+  const next=TR('{n} 字',{n});
+  if(wc.textContent!==next) wc.textContent=next;
+}
+function syncDocWordCountSoon(t){
+  if(!t || !t.editing || t._wcT) return;
+  t._wcT=setTimeout(()=>{ t._wcT=null; syncDocWordCount(t); }, 500);
 }
 
 /* 「更多」：壳里弹原生菜单，浏览器里退回页面自己的那张。 */
@@ -7283,9 +7518,8 @@ function docFmt(name){
   const p=paneOf(t); if(!p || p.classList.contains('src')) return;
   const md=p.querySelector('.md');
   if(name==='undo' || name==='redo'){
-    if(!caretInDoc()) md.focus();
-    try{ document.execCommand(name); }catch(err){}
-    t.touched=true; autoKick(t); syncBar(); return;
+    undoStep(t, name==='undo' ? -1 : 1);
+    return;
   }
   if(name==='row' || name==='col'){
     const cell=fmtCell();
@@ -7313,16 +7547,17 @@ function docFmt(name){
   }
   if(name==='table'){
     if(blk.hasAttribute('data-lock')){ notify(TR('先将光标放进正文，或选中一段文字。')); return; }
-    // 光标那一块还有字就别顶掉它，在它下面新起一块再变成表
+    undoPush(t, false);
+    // 光标那一块不是空的（含纯图片段）就别顶掉它，在它下面新起一块再变成表
     let host=blk;
-    if(tidyTxt(blk.textContent).trim()){
+    if(!isBlankBlock(blk)){
       host=document.createElement('p'); host.dataset.dirty='1'; ensureBr(host);
       blk.after(host);
     }
     const made=retype(t, host, 'table', '');
     const cell=made && made.querySelector('td,th');
     if(cell) caretEnd(cell, true);
-    t.touched=true; autoKick(t); syncBar(); return;
+    t.touched=true; autoKick(t); undoPush(t, true); syncBar(); return;
   }
   fmtAction(name);                                  // p / h2 / ul / quote
 }
@@ -7334,11 +7569,13 @@ function tblAddRow(t, cell){
 }
 function tblAddCol(t, cell){
   const tb=cell.closest('table'); if(!tb) return;
+  undoPush(t, false);
   const row=cell.parentElement;
   const at=[...row.children].indexOf(cell);
   [...tb.rows].forEach(r=>{
     const ref=r.children[at];
     const nc=document.createElement(ref && ref.tagName==='TH' ? 'th' : 'td');
+    ensureBr(nc);
     if(ref) ref.after(nc); else r.appendChild(nc);
   });
   // 对齐位串也得跟着插一档空的。少一档，反解出来的分隔行就少一节 ---，
@@ -7353,6 +7590,7 @@ function tblAddCol(t, cell){
   if(blk && blk.dataset) blk.dataset.dirty='1';
   const made=row.children[at+1];
   if(made) caretEnd(made, true);
+  undoPush(t, true);
 }
 
 /* 收编辑态之前先把改动落盘；没落成就不收，返回假（原因已经提示过了）。
@@ -7367,9 +7605,7 @@ async function saveBeforeLeave(t){
   for(let i=0;i<120 && t.resolving;i++) await new Promise(r=>setTimeout(r, 50));
   if(!t.editing) return false;                           // 这中间被别处收了编辑态
   if(t.resolving){ notify(TR('还在处理冲突，稍等一下再走。')); return false; }
-  const p=paneOf(t);
-  // toggleSrc 认的是当前标签；t 不是当前标签就别回排版，saveEdit 自己会读源码框里的字
-  if(p && p.classList.contains('src') && t.id===curTab) toggleSrc();   // 先回排版，再按正文那条路存
+  // 全篇源码模式下直接由 saveEdit 读 .ed 保存，保存成功再由 endEdit 回阅读态；失败则乖乖留在源码态。
   /* 被冲突拦下：横幅只挂眼前这篇的（syncConflict）；后台那篇（saveAllForReload 挨个过、关后台标签）不挂横幅，
      标签上有冲突点，提示里点名是哪一篇，切过去才挑（A1） */
   if(t.conflict){
@@ -7443,7 +7679,8 @@ function setFocus(on){
   closeType();
   closeOlFloat();
   TABS.forEach(x=>drawDocBar(x));
-  requestAnimationFrame(()=>{ layoutTabs(); syncProg(); refitPaths(); });
+  requestAnimationFrame(()=>{ layoutTabs(); syncProg(); refitPaths(); amnPublishDragRegionsSoon(); });
+  pushNativeState();
   notify(FOCUS ? TR('已进入专注阅读 · 按 Esc 返回') : TR('已回到浏览模式'));
 }
 function toggleFocus(){ setFocus(!FOCUS); }
@@ -7598,6 +7835,13 @@ function newPane(t){
      以前粘贴走了正文那条路（insertHTML 一段段 <p>），粘进框里的每一行之间都多出空行，代码被拆散（K 轮） */
   const inBox=e=>!!(e.target && e.target.closest && e.target.closest('textarea'));
   md0.addEventListener('keydown', e=>{ if(t.editing && !p.classList.contains('src') && !inBox(e)) edKey(t, e); });
+  md0.addEventListener('beforeinput', e=>{
+    if(!t.editing || p.classList.contains('src') || inBox(e) || COMPOSING) return;
+    if(e.inputType==='historyUndo' || e.inputType==='historyRedo'){
+      e.preventDefault();
+      undoStep(t, e.inputType==='historyUndo' ? -1 : 1);
+    }
+  });
   md0.addEventListener('input', e=>{
     if(!t.editing || p.classList.contains('src') || inBox(e)) return;
     // 撤销／重做把代码块粘贴那串带占位符的字原样插回来了：当场换回换行（见 preInsert）
@@ -7615,9 +7859,10 @@ function newPane(t){
          attribute 上（存盘要靠 outerHTML 比对，比的是 attribute），
          不要再取反、也不要 preventDefault——那两句合起来等于每次点击都还原回去，
          框永远点不动（0829 D 路实测时序）。 */
+      undoPush(t, false);
       if(cb.checked) cb.setAttribute('checked',''); else cb.removeAttribute('checked');
       const blk=cb.closest('.md>*'); if(blk) blk.dataset.dirty='1';
-      t.touched=true; autoKick(t);
+      t.touched=true; autoKick(t); undoPush(t, true);
       return;
     }
     // 锁住的块：右上角那个「改源码」
@@ -7632,16 +7877,18 @@ function newPane(t){
     const lk=e.target.closest('[data-lock]');
     if(lk){ e.preventDefault(); openSrcBlk(t, lk); }
   });
-  // 点正文下方那片留白＝在文末补一段
+  // 点正文下方那片留白＝在文末补一段（仅限落在 .document 内且不在工具栏/大纲/关联/textarea 里）
   p.addEventListener('mousedown', e=>{
     if(!t.editing || p.classList.contains('src')) return;
-    if(e.target.closest('textarea')) return;
+    if(!e.target.closest('.document')) return;
+    if(e.target.closest('.doc-toolbar,.formatbar,.outline,.relpanel,textarea')) return;
     const mdEl=p.querySelector('.md'), last=mdEl.lastElementChild;
     if(!last || e.clientY < last.getBoundingClientRect().bottom) return;
     e.preventDefault();
-    if(last.tagName==='P' && !last.textContent.trim()){ caretEnd(last); return; }
-    const np=document.createElement('p'); np.dataset.dirty='1';
-    mdEl.appendChild(np); caretEnd(np); t.touched=true; autoKick(t);
+    if(last.tagName==='P' && isBlankBlock(last)){ caretEnd(last); return; }
+    undoPush(t, false);
+    const np=document.createElement('p'); np.dataset.dirty='1'; ensureBr(np);
+    mdEl.appendChild(np); caretEnd(np); t.touched=true; autoKick(t); undoPush(t, true);
   });
   p.oncontextmenu=e=>docMenu(e, t);
   const ta=p.querySelector('.ed');
@@ -7649,6 +7896,10 @@ function newPane(t){
     t.work=ta.value; t.touched=true; growEd(ta); autoKick(t);
   });
   ta.addEventListener('keydown', e=>{
+    if(e.isComposing || e.keyCode===229) return;
+    if(e.metaKey && !e.shiftKey && !e.altKey && e.key==='Enter'){
+      e.preventDefault(); e.stopPropagation(); finishEdit(); return;
+    }
     if(e.key==='Tab'){                       // 列表缩进要用得上，别让 Tab 跳走焦点
       e.preventDefault();
       const s=ta.selectionStart, x=ta.selectionEnd;
@@ -7674,30 +7925,17 @@ function offsetAtPoint(blk, e){
   }catch(err){}
   if(!r || !blk.contains(r.startContainer)) return undefined;
   try{
-    const pre=r.cloneRange();
-    pre.selectNodeContents(blk); pre.setEnd(r.startContainer, r.startOffset);
-    return pre.toString().length;
+    return pointToAtomicOffset(blk, r.startContainer, r.startOffset);
   }catch(err){ return undefined; }
 }
-/* 光标落到某一块里第 n 个字符处。
-   落点在原子元素（双链：contenteditable=false）里的话挪到它外面——
-   光标停在不可编辑的字里，接着敲的字浏览器一个都不收（两个内核实测）。
-   在它的字中间或末尾 → 放到它后面；在开头 → 放到它前面。 */
+/* 光标落到某一块里第 n 步处（文本字符、<br>、<img> 统一按原子步进；跳过嵌套子列表）。
+   落点在原子元素（双链：contenteditable=false）里的话挪到它外面。 */
 function caretAtOffset(el, n){
   if(!el) return false;
-  const w=document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-  let seen=0, node=null, off=0, x;
-  while((x=w.nextNode())){
-    const end=seen+x.nodeValue.length;
-    if(n<=end){ node=x; off=n-seen; break; }
-    seen=end; node=x; off=x.nodeValue.length;
-  }
   try{
+    const pt=atomicOffsetToPoint(el, n);
     const r=document.createRange();
-    const lock=node && atomOf(node, el);
-    if(lock){ if(off>0 || node!==lock.firstChild) r.setStartAfter(lock); else r.setStartBefore(lock); }
-    else if(node) r.setStart(node, Math.max(0, Math.min(off, node.nodeValue.length)));
-    else { r.selectNodeContents(el); r.collapse(false); }
+    r.setStart(pt[0], pt[1]);
     r.collapse(true);
     const s=getSelection(); s.removeAllRanges(); s.addRange(r);
     return true;
@@ -7713,11 +7951,12 @@ function atomOf(n, root){
 }
 
 /* 打开文档＝正文栏出现。 */
-function enterReader(){ document.body.classList.remove('nodoc'); pushState(); }
+function enterReader(){ document.body.classList.remove('nodoc'); pushNativeState(); pushState(); }
 function leaveReader(){
   document.body.classList.add('nodoc');
   post({type:'doc', title:null, path:null});
   post({type:'canedit', on:false});
+  pushNativeState();
   render(); pushState();
 }
 
@@ -8059,7 +8298,7 @@ async function postTask(path, ln, want, base, expect){
 }
 
 async function sendTask(t, ln, want, back, gen, expect){
-  if(!paneOf(t)) return;                         // 排队期间标签被关了
+  if(!paneOf(t) || t.editing) return;            // 排队期间标签被关或已进入编辑
   /* 排在前面的那一条撞了冲突、整篇已经重载过：这一条的行号是按旧 DOM 算的，
      再发就有写错行的风险（服务端那道「当前状态」校验挡得住大部分，挡不住全部）。
      翻回去就行——用户眼前已经是重载之后那份的真实状态。5.15：正在重载也一样（loadMd 也会动代号）。 */
@@ -8068,7 +8307,7 @@ async function sendTask(t, ln, want, back, gen, expect){
   /* 5.15：点的那一行算不出原文（不是 /__task 认的待办行——C2 之后画得出的框都认得，剩下的是页面手上那份
      跟眼前的框对不上）：不发，当冲突处理，重载这一篇。 */
   const r = expect==null ? {ok:false, 代码:'conflict'} : await postTask(t.path, ln, want, t.rawAt, expect);
-  if(!paneOf(t)) return;
+  if(!paneOf(t) || t.editing) return;
   if(r && r.ok){
     /* 就地更新，一次 paintWork 都不要有：重画会滚动、会炸大纲、会把光标和
        文档历史的折叠状态弄丢。t.raw 那一行必须跟着改——下一次重画
@@ -8122,6 +8361,7 @@ async function openExtPath(abs){
 }
 
 async function loadExt(t){
+  revokeTabBlobs(t);
   const p=paneOf(t); if(!p) return;
   const md=p.querySelector('.md');
   try{
@@ -8267,18 +8507,21 @@ function olHtml(hs, float){
 function buildToc(){
   const t=active(), p=t&&paneOf(t);
   const hs=heads(), sig=olSig(hs);
+  let rebuilt=false;
   const el=p&&p.querySelector('.outline');
   if(el && el.dataset.sig!==sig){
     el.dataset.sig=sig;
     el.innerHTML = hs.length ? olHtml(hs, false) : '';
+    rebuilt=true;
   }
   const fl=$('#outfloat');
   if(fl && olFloatOn() && fl.dataset.sig!==sig){
     fl.dataset.sig=sig;
     fl.innerHTML = hs.length ? olHtml(hs, true) : '';
+    rebuilt=true;
   }
   syncToc();
-  syncProgNow();          // 同步算，别留一帧「谁都不亮」的空档
+  syncProgNow(rebuilt);          // 同步算，别留一帧「谁都不亮」的空档
 }
 /* 该不该露、顶栏那颗按钮什么样。三处判据：这篇有没有大纲、用户开没开、栏宽够不够。 */
 function syncToc(){
@@ -8287,6 +8530,7 @@ function syncToc(){
   /* 5.8：左列一次只站一个。关联开着时大纲让位，ST.toc 一个字节不改——
      关掉关联（或者按大纲那颗按钮）它就照原样回来。 */
   OL_ON = ready && ST.toc!==false && wide && !REL_ON;
+  let btnChanged=false;
   if(p){
     const lay=p.querySelector('.doc-layout');
     if(lay){
@@ -8295,7 +8539,7 @@ function syncToc(){
     }
     const b=p.querySelector('[data-dt="outline"]');
     if(b){
-      b.hidden=!ready;
+      if(b.hidden!==!ready){ b.hidden=!ready; btnChanged=true; }
       b.classList.toggle('on', OL_ON || (!wide && olFloatOn()));
       const lbl = wide ? (OL_ON?TR('隐藏大纲'):TR('显示大纲')) : TR('大纲');
       b.removeAttribute('title');                 // 气泡自己画，别再叠一层原生的
@@ -8305,6 +8549,8 @@ function syncToc(){
   }
   if(!ready || wide) closeOlFloat();          // 栏宽回来了，大纲就在左边，浮层没用了
   placeOlFloat();
+  if(btnChanged) amnPublishDragRegionsSoon();
+  pushNativeState();
 }
 /* 读到哪一节：最后一个「顶已经过了顶栏」的标题。滚动上每帧最多算一次。 */
 let olRaf=0;
@@ -8312,15 +8558,20 @@ function syncProg(){
   if(olRaf) return;
   olRaf=requestAnimationFrame(()=>{ olRaf=0; syncProgNow(); });
 }
-function syncProgNow(){
+function syncProgNow(force){
   const t=active(), p=t&&paneOf(t);
   if(!p||kindOfTab(t)!=='md') return;
   const hs=heads();
   // 判定线要比点击落点（标题顶下移 88）再低一点，不然点完一条，亮的却是上一条。
-  const line=p.scrollTop+96;
+  // 循环外只查一次 p 的 top，数学上与 scrollYOf(p,h)<=p.scrollTop+96 等价。
+  const limit=p.getBoundingClientRect().top+96;
   let cur=-1;
-  hs.forEach((h,i)=>{ if(scrollYOf(p,h)<=line) cur=i; });
+  for(let i=0;i<hs.length;i++){
+    if(hs[i].getBoundingClientRect().top<=limit) cur=i;
+  }
   if(cur<0 && hs.length) cur=0;              // 还没滚到第一个标题，就算在第一节里
+  if(!force && p._olCur===cur) return;
+  p._olCur=cur;
   markOl(p.querySelector('.outline'), cur);
   if(olFloatOn()) markOl($('#outfloat'), cur);
 }
@@ -8358,9 +8609,10 @@ function openOlFloat(){
   f.innerHTML=olHtml(hs, true);
   f.classList.add('on');
   placeOlFloat();
-  syncProg();
+  syncProgNow(true);
+  pushNativeState();
 }
-function closeOlFloat(){ const f=$('#outfloat'); if(f) f.classList.remove('on'); }
+function closeOlFloat(){ const f=$('#outfloat'); if(f && f.classList.contains('on')){ f.classList.remove('on'); pushNativeState(); } }
 function placeOlFloat(){
   const f=$('#outfloat'); if(!f || !f.classList.contains('on')) return;
   const t=active(), p=t&&paneOf(t);
@@ -8731,6 +8983,7 @@ function syncRel(){
   const t=active(), p=t&&paneOf(t);
   const ready=relReady(t);
   REL_ON = ready && ST.rel===true;
+  let btnChanged=false;
   if(p){
     const el=relHost(p, t);
     const lay=p.querySelector('.doc-layout');
@@ -8743,10 +8996,14 @@ function syncRel(){
       else if(el.dataset.sig){ el.dataset.sig=''; el.innerHTML=''; }
     }
     const b=p.querySelector('[data-dt="related"]');
-    if(b){ b.hidden=!ready; b.classList.toggle('on', REL_ON); }
+    if(b){
+      if(b.hidden!==!ready){ b.hidden=!ready; btnChanged=true; }
+      b.classList.toggle('on', REL_ON);
+    }
   }
   if(REL_ON) closeOlFloat();            // 窄窗里两层不叠着出现
   syncToc();
+  if(btnChanged) amnPublishDragRegionsSoon();
 }
 /* 点条目：文件＝当前标签打开（已开着的切过去），⌘／Ctrl＝新标签；
    文件夹＝展开收起，⌘ 单击＝新标签开那一页（跟路径芯片一个规矩）。 */
@@ -9121,28 +9378,85 @@ function cleanBlock(el){
   el.querySelectorAll('strong,em,del,code,a').forEach(n=>{
     if(!n.firstChild && n.dataset.wl===undefined && el.contains(n)) n.remove();
   });
-  // 相邻的同名标签并起来：<em>甲</em><em>乙</em> 写出来是 *甲**乙*——成了加粗
+  // 相邻的同名标签并起来：<em>甲</em><em>乙</em> 写出来是 *甲**乙*——成了加粗；
+  // 先跳过并移除中间的空文本节点，防止空文本阻断合并。
   el.querySelectorAll('strong,em,del,code,a').forEach(n=>{
     if(!el.contains(n) || n.dataset.wl!==undefined) return;
-    let nx=n.nextSibling;
-    while(nx && nx.nodeType===1 && nx.tagName===n.tagName && nx.dataset.wl===undefined
-          && (n.tagName!=='A' || nx.getAttribute('data-u')===n.getAttribute('data-u'))){
+    for(;;){
+      let nx=n.nextSibling;
+      while(nx && nx.nodeType===3 && !nx.nodeValue){
+        const emp=nx; nx=nx.nextSibling; emp.remove();
+      }
+      if(!(nx && nx.nodeType===1 && nx.tagName===n.tagName && nx.dataset.wl===undefined
+           && (n.tagName!=='A' || nx.getAttribute('data-u')===n.getAttribute('data-u')))) break;
       while(nx.firstChild) n.appendChild(nx.firstChild);
-      const gone=nx; nx=nx.nextSibling; gone.remove();
+      nx.remove();
     }
   });
-  // 浏览器随手贴的 style / class 一律去掉。表格格子的 text-align 是我们自己按
-  // 对齐位生成的，留着；li.task、div.tw、span.imgbad、a.wl 四个 class 同理。
-  // li.task 只在真有勾选框时才保：浏览器劈 <li> 会把 class 一起抄给下半个、
-  // 勾选框却留在上半个，那条骗人的 class 会让一条普通列表项一直顶着待办的样子
-  // （无项目符号、flex 版式），存盘写出来却是 `- 文字`。没框就不是待办，剥掉。
-  el.querySelectorAll('[style],[class],[align],[color],[face],[dir]').forEach(n=>{
-    if(!/^(TD|TH)$/.test(n.tagName)) n.removeAttribute('style');
-    if(!(n.tagName==='LI'&&n.classList.contains('task')
-         && n.querySelector(':scope > input[type=checkbox]'))
-       && !n.classList.contains('tw') && !n.classList.contains('imgbad')
-       && !(n.tagName==='A' && n.dataset.wl!==undefined)
-       && !(n.tagName==='IMG' && n.classList.contains('imgmiss'))) n.removeAttribute('class');
+  // 表格表头删空自愈：thead 缺失或无 tr 时把 tbody 首行提升进新建 thead 并转为 th，防止永久 stuck；
+  // thead 里误落入的 td 也顺手转回 th。
+  const tbSelf = el.tagName==='TABLE' ? el : (el.tagName==='DIV' && el.classList.contains('tw') ? el.querySelector('table') : null);
+  if(tbSelf){
+    let thead=tbSelf.querySelector(':scope > thead');
+    if(!thead || !thead.querySelector('tr')){
+      const tbody=tbSelf.querySelector(':scope > tbody');
+      const firstTr=(tbody && tbody.querySelector(':scope > tr')) || tbSelf.querySelector('tr');
+      if(firstTr){
+        if(!thead){ thead=document.createElement('thead'); tbSelf.insertBefore(thead, tbSelf.firstChild); }
+        const hr=document.createElement('tr');
+        [...firstTr.children].forEach(c=>{
+          if(c.tagName!=='TD' && c.tagName!=='TH') return;
+          const th=document.createElement('th');
+          const ta=c.style && c.style.textAlign;
+          if(ta && /^(left|center|right)$/i.test(ta)) th.setAttribute('style', 'text-align:'+ta.toLowerCase());
+          while(c.firstChild) th.appendChild(c.firstChild);
+          ensureBr(th);
+          hr.appendChild(th);
+        });
+        firstTr.remove();
+        thead.appendChild(hr);
+      }
+    }
+    if(thead){
+      thead.querySelectorAll('tr > td').forEach(td=>{
+        const th=document.createElement('th');
+        const ta=td.style && td.style.textAlign;
+        if(ta && /^(left|center|right)$/i.test(ta)) th.setAttribute('style', 'text-align:'+ta.toLowerCase());
+        while(td.firstChild) th.appendChild(td.firstChild);
+        ensureBr(th);
+        td.replaceWith(th);
+      });
+    }
+  }
+  // 兜底清理孤立或重复 input[type="checkbox"]：只允许 <li class="task"> 首位的唯一勾选框留存
+  el.querySelectorAll('input').forEach(inp=>{
+    if(inp.type!=='checkbox'){ inp.remove(); return; }
+    const parent=inp.parentElement;
+    const valid=parent && parent.tagName==='LI' && parent.classList.contains('task')
+                && parent.querySelector(':scope > input[type=checkbox]')===inp
+                && inp===parent.firstElementChild;
+    if(!valid) inp.remove();
+  });
+  // 浏览器随手贴的 style / class 一律去掉（包括顶层块 el 自身）。
+  // 表格格子只保留合法的 text-align 样式，洗掉粘贴带进来的背景色/字号脏样式；
+  // class 按白名单保留（li.task 仅在真有勾选框时保留）。
+  [el, ...el.querySelectorAll('[style],[class],[align],[color],[face],[dir]')].forEach(n=>{
+    if(/^(TD|TH)$/.test(n.tagName)){
+      const ta=n.style && n.style.textAlign;
+      if(ta && /^(left|center|right)$/i.test(ta)) n.setAttribute('style', 'text-align:'+ta.toLowerCase());
+      else n.removeAttribute('style');
+    }else{
+      n.removeAttribute('style');
+    }
+    const keepCls=[];
+    if(n.tagName==='LI' && n.classList.contains('task') && n.querySelector(':scope > input[type=checkbox]')) keepCls.push('task');
+    if(n.tagName==='DIV' && n.classList.contains('tw')) keepCls.push('tw');
+    if(n.tagName==='SPAN' && n.classList.contains('imgbad')) keepCls.push('imgbad');
+    if(n.tagName==='A' && n.dataset.wl!==undefined) keepCls.push('wl');
+    if(n.tagName==='IMG' && n.classList.contains('imgmiss')) keepCls.push('imgmiss');
+    if(n.classList.contains('stuckflash')) keepCls.push('stuckflash');
+    if(keepCls.length) n.className=keepCls.join(' ');
+    else n.removeAttribute('class');
     ['align','color','face','dir'].forEach(a=>n.removeAttribute(a));
   });
   // 末尾那个 <br> 不在这里删。浏览器拿它当空段落的光标位，删了正在打字的地方
@@ -9198,75 +9512,322 @@ function elAtPath(root, path){
   return el;
 }
 
-/* 洗白会换掉节点，光标就散了。按「哪一块 + 块内第几个字符」记，
-   DIV 换成 P、空段加 <br> 都不影响这个坐标。 */
+/* 块内原子步进选区模型：文本字符按长度计数，<br> 和 <img> 各计 1 步，
+   跳过 <li> 下的嵌套子列表（<ul>/<ol>）与待办勾选框 <input>，
+   彻底修复 Shift+Enter 换行、表格格内换行、纯图片段经 cleanBlock 恢复选区时的光标乱跳。 */
+function skipInAtomic(n, root){
+  if(n===root || n.nodeType!==1) return false;
+  const t=n.tagName;
+  if(t==='INPUT') return true;
+  if((t==='UL' || t==='OL') && root.tagName==='LI') return true;
+  return false;
+}
+function pointToAtomicOffset(el, container, offset){
+  let total=0, done=false;
+  const walk=node=>{
+    if(done) return;
+    if(skipInAtomic(node, el)) return;
+    if(node===container){
+      if(node.nodeType===3){
+        total += Math.max(0, Math.min(offset, node.nodeValue.length));
+        done=true; return;
+      }
+      const kids=node.childNodes;
+      const lim=Math.max(0, Math.min(offset, kids.length));
+      for(let i=0; i<lim; i++){
+        walk(kids[i]);
+        if(done) return;
+      }
+      done=true; return;
+    }
+    if(node.nodeType===3){ total += node.nodeValue.length; return; }
+    if(node.nodeType===1){
+      if(node.tagName==='BR' || node.tagName==='IMG'){ total += 1; return; }
+      for(let c=node.firstChild; c; c=c.nextSibling){
+        walk(c);
+        if(done) return;
+      }
+    }
+  };
+  walk(el);
+  return total;
+}
+function atomicOffsetToPoint(el, target){
+  target = Math.max(0, target|0);
+  let seen=0, res=null, lastAfter=null;
+  const posOf=(node, after)=>[node.parentNode, [...node.parentNode.childNodes].indexOf(node)+(after?1:0)];
+  const walk=node=>{
+    if(res) return;
+    if(skipInAtomic(node, el)) return;
+    if(node.nodeType===3){
+      const len=node.nodeValue.length;
+      if(!len) return;
+      if(target <= seen + len){
+        const lock=atomOf(node, el);
+        if(lock){
+          const off=target-seen;
+          res = (off>0 || node!==lock.firstChild) ? posOf(lock, true) : posOf(lock, false);
+        }else{
+          res=[node, target-seen];
+        }
+        return;
+      }
+      seen += len;
+      lastAfter=[node, len];
+      return;
+    }
+    if(node.nodeType===1){
+      if(node.tagName==='BR' || node.tagName==='IMG'){
+        if(target===seen){ res=posOf(node, false); return; }
+        seen += 1;
+        if(target===seen){ res=posOf(node, true); return; }
+        lastAfter=posOf(node, true);
+        return;
+      }
+      for(let c=node.firstChild; c; c=c.nextSibling){
+        walk(c);
+        if(res) return;
+      }
+    }
+  };
+  walk(el);
+  if(res) return res;
+  if(lastAfter) return lastAfter;
+  const tgt=(el.tagName==='LI' && el.classList.contains('task')) ? (el.querySelector(':scope > span')||el) : el;
+  return [tgt, tgt.childNodes.length];
+}
+/* 判一块在选区恢复时是不是「真无内容空块」：只看自身（跳过 li 下嵌套子列表），
+   含文字、含 <img>、或含 2 个及以上 <br>（如空段按了 Shift+Enter）均不算空块。 */
+function isEmptyBlockForSel(el){
+  if(!el || el.nodeType!==1) return true;
+  let txt='', imgs=0, brs=0;
+  const walk=node=>{
+    if(skipInAtomic(node, el)) return;
+    if(node.nodeType===3){ txt += node.nodeValue; return; }
+    if(node.nodeType!==1) return;
+    if(node.tagName==='IMG'){ imgs++; return; }
+    if(node.tagName==='BR'){ brs++; return; }
+    for(let c=node.firstChild; c; c=c.nextSibling) walk(c);
+  };
+  walk(el);
+  if(imgs>0 || brs>1) return false;
+  return !tidyTxt(txt).length;
+}
+function isAtBlockStart(el, r){
+  if(!el || !r || (!el.contains(r.startContainer) && r.startContainer!==el)) return false;
+  return pointToAtomicOffset(el, r.startContainer, r.startOffset) === 0;
+}
+function isAtBlockEnd(el, r){
+  if(!el || !r || (!el.contains(r.endContainer) && r.endContainer!==el)) return false;
+  try{
+    const tail=r.cloneRange();
+    tail.selectNodeContents(el);
+    tail.setStart(r.endContainer, r.endOffset);
+    if(tidyTxt(tail.toString()).length) return false;
+    const frag=tail.cloneContents();
+    if(frag.querySelector('img')) return false;
+    return frag.querySelectorAll('br').length <= 1;
+  }catch(e){ return false; }
+}
+function rangeFromSavedSel(md, m){
+  if(!md || !m) return null;
+  try{
+    const r=document.createRange();
+    if(m.path){
+      const el=elAtPath(md, m.path);
+      if(!el) return null;
+      if(m.empty || isEmptyBlockForSel(el)){
+        const tgt=(el.tagName==='LI' && el.classList.contains('task')) ? (el.querySelector(':scope > span')||el) : el;
+        ensureBr(tgt);
+        const first=tgt.firstChild;
+        if(first && first.nodeType===1 && first.tagName==='BR') r.setStartBefore(first);
+        else r.setStart(tgt, 0);
+        r.collapse(true);
+        return r;
+      }
+      const a=atomicOffsetToPoint(el, m.at);
+      r.setStart(a[0], a[1]);
+      if(m.endPath){
+        const el2=elAtPath(md, m.endPath);
+        if(el2){
+          const b=atomicOffsetToPoint(el2, m.endAt);
+          r.setEnd(b[0], b[1]);
+          return r;
+        }
+      }else if(m.end!=null && m.end>m.at){
+        const b=atomicOffsetToPoint(el, m.end);
+        r.setEnd(b[0], b[1]);
+        return r;
+      }
+      r.collapse(true);
+      return r;
+    }
+    const a=atomicOffsetToPoint(md, m.at);
+    r.setStart(a[0], a[1]);
+    if(m.end!=null && m.end>m.at){
+      const b=atomicOffsetToPoint(md, m.end);
+      r.setEnd(b[0], b[1]);
+    }else r.collapse(true);
+    return r;
+  }catch(e){ return null; }
+}
+
+/* 洗白会换掉节点，光标就散了。按「哪一块 + 块内原子步数」记，
+   DIV 换成 P、空段加 <br>、纯图片段与 Shift+Enter 换行都能准确还原。 */
 function saveSel(md){
-  /* 焦点在块源码框里：正文的选区不归这里管，不记、也就不放回。以前存盘前洗白（tidyDirty）照样记下、放回，
-     放回那一下把焦点从框里拽到正文——框失焦就收了，接着按的 Esc 落到「放弃修改」上（K 轮随机会话种子 304，
-     H 轮起就有） */
   const ae=document.activeElement;
   if(ae && ae.tagName==='TEXTAREA' && md.contains(ae)) return null;
   const s=getSelection();
   if(!s || !s.rangeCount || !md.contains(s.anchorNode)) return null;
   const r=s.getRangeAt(0);
   const blk=blockish(r.startContainer, md);
-  const pre=r.cloneRange();
   if(blk){
-    pre.selectNodeContents(blk); pre.setEnd(r.startContainer, r.startOffset);
-    return {
-      path: pathFrom(md, blk),
-      at: pre.toString().length,
-      len: r.toString().length,
-      empty: !tidyTxt(blk.textContent).length
-    };
+    const at=pointToAtomicOffset(blk, r.startContainer, r.startOffset);
+    if(r.collapsed){
+      return { path:pathFrom(md, blk), at, end:at, empty:isEmptyBlockForSel(blk) };
+    }
+    const endBlk=blockish(r.endContainer, md);
+    if(endBlk && endBlk!==blk){
+      return {
+        path:pathFrom(md, blk), at,
+        endPath:pathFrom(md, endBlk),
+        endAt:pointToAtomicOffset(endBlk, r.endContainer, r.endOffset),
+        empty:false
+      };
+    }
+    const end=pointToAtomicOffset(blk, r.endContainer, r.endOffset);
+    return { path:pathFrom(md, blk), at, end, empty:false };
   }
-  pre.selectNodeContents(md); pre.setEnd(r.startContainer, r.startOffset);
-  return {at: pre.toString().length, len: r.toString().length, empty:false};
+  const at=pointToAtomicOffset(md, r.startContainer, r.startOffset);
+  const end=r.collapsed ? at : pointToAtomicOffset(md, r.endContainer, r.endOffset);
+  return { at, end, empty:false };
 }
 function restoreSel(md, m){
   if(!m) return;
   if(m.path){
     const el=elAtPath(md, m.path);
     if(!el) return;
-    if(m.empty || !tidyTxt(el.textContent).length){
+    if(m.empty && isEmptyBlockForSel(el)){
       ensureBr(el);
       caretEnd(el, true);
       return;
     }
-    if(!caretAtOffset(el, m.at)) return;
-    if(!m.len) return;
-    const s=getSelection(); if(!s || !s.rangeCount) return;
-    const w=document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-    let seen=0, n, endAt=m.at+m.len, b=null;
-    while((n=w.nextNode())){
-      const e=seen+n.nodeValue.length;
-      if(endAt<=e){ b=[n, endAt-seen]; break; }
-      seen=e; b=[n, n.nodeValue.length];
-    }
-    if(!b) return;
-    try{
-      const r=s.getRangeAt(0);
-      r.setEnd(b[0], Math.max(0, Math.min(b[1], b[0].nodeValue.length)));
-      s.removeAllRanges(); s.addRange(r);
-    }catch(e){}
-    return;
   }
-  const w=document.createTreeWalker(md, NodeFilter.SHOW_TEXT);
-  let seen=0, a=null, b=null, n;
-  while((n=w.nextNode())){
-    const end=seen+n.nodeValue.length;
-    if(!a && m.at<=end) a=[n, m.at-seen];
-    if(!b && m.at+m.len<=end){ b=[n, m.at+m.len-seen]; break; }
-    seen=end;
-  }
-  if(!a) return;
+  const r=rangeFromSavedSel(md, m);
+  if(!r) return;
   try{
-    const r=document.createRange();
-    r.setStart(a[0], Math.max(0, Math.min(a[1], a[0].nodeValue.length)));
-    if(b) r.setEnd(b[0], Math.max(0, Math.min(b[1], b[0].nodeValue.length)));
-    else r.collapse(true);
     const s=getSelection(); s.removeAllRanges(); s.addRange(r);
   }catch(e){}
+}
+
+/* ── 排版态轻量结构化撤销 / 重做栈 ───────
+   只接管富文本排版态（全篇源码 .ed 和块源码框 textarea.blk 继续走浏览器原生 textarea 撤销）。
+   快照保存 { html, sel, reg }：t.reg 采用写时拷贝（CoW，见 srcBlkCommit），平时零开销共享引用；
+   撤销/重做同步还原 DOM 与 t.reg，并严格尊重快照内各块原有的 data-dirty，
+   既确保 ⌥⌘E 改过的锁定块/普通块撤销后 DOM 与台账完全同步，又确保撤回初始态时未脏块原字节一字不变。 */
+const UNDO_MAX = 80;
+function cloneReg(reg){
+  if(!reg) return null;
+  return {
+    head: reg.head.slice(),
+    tail: reg.tail.slice(),
+    blocks: reg.blocks.map(b=>({
+      src: b.src.slice(),
+      gap: b.gap ? b.gap.slice() : null,
+      nx: b.nx
+    }))
+  };
+}
+function undoClear(t){
+  if(!t) return;
+  clearTimeout(t.undoT); t.undoT=null;
+  t.undoStack=[]; t.redoStack=[];
+  t._undoBlk=null;
+}
+function undoInit(t){
+  undoClear(t);
+  const p=t && paneOf(t); if(!p || p.classList.contains('src')) return;
+  const md=p.querySelector('.md'); if(!md) return;
+  t.undoStack=[{ html:md.innerHTML, sel:saveSel(md), reg:t.reg }];
+  t.redoStack=[];
+}
+function undoPush(t, force){
+  if(!t || !t.editing || t.undoApplying || COMPOSING) return;
+  const p=paneOf(t); if(!p || p.classList.contains('src')) return;
+  const md=p.querySelector('.md');
+  if(!md || md.querySelector(':scope > textarea.blk')) return;
+  if(!Array.isArray(t.undoStack)) t.undoStack=[];
+  if(!Array.isArray(t.redoStack)) t.redoStack=[];
+  clearTimeout(t.undoT); t.undoT=null;
+  const html=md.innerHTML;
+  const top=t.undoStack[t.undoStack.length-1];
+  if(top && top.html===html && top.reg===t.reg){
+    if(!force){ const s=saveSel(md); if(s) top.sel=s; }
+    return;
+  }
+  t.undoStack.push({ html, sel:saveSel(md), reg:t.reg });
+  if(t.undoStack.length > UNDO_MAX) t.undoStack.shift();
+  t.redoStack.length=0;
+}
+function undoKick(t){
+  if(!t || !t.editing || t.undoApplying || COMPOSING) return;
+  const p=paneOf(t); if(!p || p.classList.contains('src')) return;
+  clearTimeout(t.undoT);
+  t.undoT=setTimeout(()=>{ t.undoT=null; if(t.editing && !COMPOSING) undoPush(t, false); }, 500);
+}
+function undoStep(t, dir){
+  if(!t || !t.editing || COMPOSING) return false;
+  const p=paneOf(t); if(!p || p.classList.contains('src')) return false;
+  const md=p.querySelector('.md');
+  if(!md || md.querySelector(':scope > textarea.blk')) return false;
+  if(!Array.isArray(t.undoStack) || !t.undoStack.length) undoInit(t);
+  clearTimeout(t.undoT); t.undoT=null;
+  const curHtml=md.innerHTML;
+  let snap=null;
+  if(dir < 0){
+    const top=t.undoStack[t.undoStack.length-1];
+    if(!top || top.html!==curHtml || top.reg!==t.reg){
+      t.undoStack.push({ html:curHtml, sel:saveSel(md), reg:t.reg });
+      if(t.undoStack.length > UNDO_MAX) t.undoStack.shift();
+      t.redoStack.length=0;
+    }
+    if(t.undoStack.length <= 1) return false;
+    const cur=t.undoStack.pop();
+    t.redoStack.push(cur);
+    if(t.redoStack.length > UNDO_MAX) t.redoStack.shift();
+    snap=t.undoStack[t.undoStack.length-1];
+  }else{
+    if(!t.redoStack || !t.redoStack.length) return false;
+    snap=t.redoStack.pop();
+    t.undoStack.push(snap);
+    if(t.undoStack.length > UNDO_MAX) t.undoStack.shift();
+  }
+  if(!snap) return false;
+  t.undoApplying=true;
+  unwatch(t);
+  try{
+    if(snap.reg){
+      t.reg=cloneReg(snap.reg);
+      snap.reg=t.reg;
+    }
+    md.innerHTML=snap.html;
+    wireImg(md);
+    md.focus({preventScroll:true});
+    if(snap.sel) restoreSel(md, snap.sel);
+    else ensureCaret(t);
+  }finally{
+    watchEdits(t);
+    t.undoApplying=false;
+  }
+  hideFmt(); hideSlash();
+  syncPh(t);
+  if(t.id===curTab){ syncTabTitle(t); olKick(); }
+  syncDocWordCountSoon(t);
+  const curText=serializeBody(t);
+  t.touched=(curText!==t.raw) || srcBlkPending(t);
+  if(t.touched) autoKick(t);
+  else{ clearTimeout(t.autoT); t.autoT=null; syncBar(); }
+  return true;
 }
 
 /* ── 重画正文 ─────────────────────────── */
@@ -9329,6 +9890,7 @@ function watchEdits(t){
       if(t.id===curTab && !COMPOSING) syncTabTitle(t);
     });
     if(t.id===curTab) olKick();                  // 标题改了，大纲停手 300 毫秒跟上
+    if(!COMPOSING && !t.undoApplying) undoKick(t);
     autoKick(t);                                 // 停笔两秒自动落盘
   });
   t.mo.observe(md, {subtree:true, childList:true, characterData:true});
@@ -9462,11 +10024,7 @@ function syncTabTitle(t){
 function caretAtStart(el){
   const s=getSelection();
   if(!s || !s.rangeCount || !s.isCollapsed || !el) return false;
-  const r=s.getRangeAt(0);
-  if(!el.contains(r.startContainer) && r.startContainer!==el) return false;
-  const pre=r.cloneRange();
-  pre.selectNodeContents(el); pre.setEnd(r.startContainer, r.startOffset);
-  return !pre.toString();
+  return isAtBlockStart(el, s.getRangeAt(0));
 }
 
 /* 当前光标所在的顶层块 */
@@ -9495,7 +10053,7 @@ function ensureCaret(t){
   if(caretInDoc()) return true;
   const p=paneOf(t); if(!p) return false;
   const md=p.querySelector('.md');
-  md.focus();
+  md.focus({preventScroll:true});
   const first=[...md.children].find(el=>el.nodeType===1 && !el.hasAttribute('data-lock')
                                         && el.tagName!=='TEXTAREA');
   if(first) caretEnd(first);
@@ -9512,6 +10070,7 @@ function ensureCaret(t){
    写出去还是你亲手打的那几行字节。 */
 function openSrcBlk(t, el){
   if(!el || el.tagName==='TEXTAREA') return null;
+  undoPush(t, false);
   const base=dirOf(t.path), md=paneOf(t).querySelector('.md');
   let bid=blockBid(t, el);
   // 块号重了（浏览器劈段抄过去的）：这一块按新块算，不跟另一半抢台账里那一份
@@ -9542,7 +10101,7 @@ function openSrcBlk(t, el){
   ta.addEventListener('keydown', e=>{
     if(e.isComposing || e.keyCode===229) return;
     if(e.key==='Escape'){ e.preventDefault(); e.stopPropagation(); closeSrcBlk(t, ta, false); }
-    if(e.key==='Enter' && (e.metaKey||e.ctrlKey)){ e.preventDefault(); closeSrcBlk(t, ta, true, true); }
+    if(e.key==='Enter' && (e.metaKey||e.ctrlKey)){ e.preventDefault(); e.stopPropagation(); closeSrcBlk(t, ta, true, true); }
     if(e.key==='Tab'){
       e.preventDefault();
       const s=ta.selectionStart, x=ta.selectionEnd;
@@ -9551,7 +10110,10 @@ function openSrcBlk(t, el){
       t.touched=true; autoKick(t);                // 改 value 不发 input，这里补上
     }
   });
-  ta.addEventListener('blur', ()=>{ if(!ta.dataset.closing) closeSrcBlk(t, ta, true); });
+  ta.addEventListener('blur', ()=>{
+    if(ta.dataset.closing || document.hidden || !document.hasFocus()) return;
+    closeSrcBlk(t, ta, true);
+  });
   unwatch(t);
   el.replaceWith(ta);
   watchEdits(t);
@@ -9573,12 +10135,16 @@ function openSrcBlk(t, el){
    落之前先过 srcBlkFits（K 轮）：框里的字放回整篇以后渲染出来得还是框里单独渲染的那几块；
    不是就不落，返回 null（原因记在 ta._why），台账、屏幕一样都不动。 */
 function srcBlkCommit(t, ta, text){
-  const base=dirOf(t.path), reg=t.reg, box=document.createElement('div');
+  const base=dirOf(t.path), box=document.createElement('div');
   box.innerHTML=md2html(text, base, 0);
   const made=[...box.children], lines=text.split('\n'), out=ta._out || {gap:null, nx:null};
   const fit=srcBlkFits(t, ta, text, made);
   if(!fit.ok){ ta._why=fit; return null; }
   wireImg(box);
+  // 写时拷贝（CoW）：先克隆新台账再落改动，不污染历史撤销快照持有的旧 t.reg
+  const inIdx=(fit.pad && fit.inLink && t.reg) ? t.reg.blocks.indexOf(fit.inLink) : -1;
+  const reg=cloneReg(t.reg);
+  t.reg=reg;
   const head=blockBid(t, ta);
   if(!made.length){
     // 渲染不出块（删空了、只剩空行）：这一块没了。台账里那一份留着框里的字，没有块指着它就不会写出去
@@ -9587,7 +10153,8 @@ function srcBlkCommit(t, ta, text){
     return made;
   }
   // 跟前一块之间一个空行都没有、放回去会连成一块：补的那个空行记进前一块往后的空白（同屏幕上是两块）
-  if(fit.pad && fit.inLink && fit.inLink.nx===head && fit.inLink.gap && !fit.inLink.gap.length) fit.inLink.gap=[''];
+  const inLink=inIdx>=0 ? reg.blocks[inIdx] : null;
+  if(fit.pad && inLink && inLink.nx===head && inLink.gap && !inLink.gap.length) inLink.gap=[''];
   const span=made.map(m=>[+m.getAttribute('data-l0'), +m.getAttribute('data-l1')]);
   const bids=made.map((m,i)=>{
     if(i===0 && head!==null) return head;
@@ -9599,7 +10166,7 @@ function srcBlkCommit(t, ta, text){
     const b=reg.blocks[bids[i]];
     b.src=lines.slice(i===0 ? 0 : span[i][0], end ? lines.length : span[i][1]+1);
     // 末一块跟后一块之间同理：要补空行的话补在这里
-    if(end){ b.gap=(fit.pad && out.gap && !out.gap.length) ? [''] : out.gap; b.nx=out.nx; }
+    if(end){ b.gap=(fit.pad && out.gap && !out.gap.length) ? [''] : (out.gap ? out.gap.slice() : null); b.nx=out.nx; }
     else{ b.gap=lines.slice(span[i][1]+1, span[i+1][0]); b.nx=bids[i+1]; }
     m.removeAttribute('data-l0'); m.removeAttribute('data-l1');
     m.dataset.bid=bids[i]; m.dataset.be=t.regEpoch;
@@ -9724,6 +10291,7 @@ function closeSrcBlk(t, ta, keep, explicit){
   p.scrollTop=top;
   buildToc(); syncProg();
   syncStatusLine(); autoKick(t);
+  if(commit) undoPush(t, true);
 }
 /* ── 排版动作 ───────────────────────────
    都走「拿到这一块的纯文本 → 按新的块类型重新渲染一块 → 换上去」这条，
@@ -9743,8 +10311,10 @@ const plainOf = el => blkMdRaw(el)
   .replace(/^\[[ xX]\]\s+/,'')
   .replace(/^`{3,}[^\n]*\n?/,'').replace(/\n?`{3,}\s*$/,'');
 
-function retype(t, el, kind, text){
+function retype(t, el, kind, text, opt){
   if(!el) return null;
+  opt = opt || {};
+  undoPush(t, false);
   const body = text!==undefined ? text : plainOf(el);
   const src = kind==='pre'   ? '```\n'+body+'\n```'
             : kind==='hr'    ? '---'
@@ -9755,6 +10325,19 @@ function retype(t, el, kind, text){
   const made=box.firstElementChild || document.createElement('p');
   made.dataset.dirty='1';
   delete made.dataset.bid; delete made.dataset.be;
+  // 若调用方传入了保留原行内格式的节点片段（tryMdShortcut），搬入新块内容槽位
+  if(opt.frag && opt.frag.childNodes.length){
+    let slot=made;
+    if(/^(UL|OL)$/.test(made.tagName)){
+      const li0=made.querySelector('li');
+      slot = (li0 && li0.classList.contains('task')) ? (li0.querySelector(':scope > span')||li0) : (li0||made);
+    }else if(made.tagName==='BLOCKQUOTE'){
+      slot = made.querySelector('p') || made;
+    }
+    slot.innerHTML='';
+    slot.appendChild(opt.frag);
+    ensureBr(slot);
+  }
   t.touched=true; autoKick(t);
   if(/^(ul|ol|task)$/.test(kind)){
     const li=made.querySelector('li');
@@ -9774,17 +10357,24 @@ function retype(t, el, kind, text){
       // 后面紧挨着的同类表也并进来。列表中间按两下回车退出、再打「- 」接回去时，
       // 以前只并上一张，列表永久劈成两段，有序的后半张从 1 重数（A 报告 R4）
       joinNext(prev);
+      if(opt.frag) cleanBlock(prev);
       ensureBr(li);
-      caretEnd(li);
+      caretEnd(li, !!opt.caretStart);
+      undoPush(t, true);
       return prev;
     }
     el.replaceWith(made);
     joinNext(made);
-    if(li){ ensureBr(li); caretEnd(li); } else caretEnd(made);
+    if(opt.frag) cleanBlock(made);
+    if(li){ ensureBr(li); caretEnd(li, !!opt.caretStart); } else caretEnd(made, !!opt.caretStart);
+    undoPush(t, true);
     return made;
   }
   el.replaceWith(made);
-  caretEnd(made);
+  if(opt.frag) cleanBlock(made);
+  const caretTgt = made.tagName==='BLOCKQUOTE' ? (made.querySelector('p')||made) : made;
+  caretEnd(caretTgt, !!opt.caretStart);
+  undoPush(t, true);
   return made;
 }
 
@@ -9794,6 +10384,7 @@ function indentLi(t, li){
   if(!li) return;
   const prev=li.previousElementSibling;
   if(!prev || prev.tagName!=='LI') return;
+  undoPush(t, false);
   const list=li.parentElement;
   const tag=list.tagName;
   let sub=[...prev.children].reverse().find(c=>c.tagName===tag);
@@ -9802,6 +10393,7 @@ function indentLi(t, li){
   const top=list.closest('.md>*')||list; top.dataset.dirty='1';
   t.touched=true; autoKick(t);
   caretEnd(li);
+  undoPush(t, true);
 }
 /* 后面那些兄弟。不能写成 while (el.nextElementSibling) rest.push(...)：
    只读不挪的话下一兄弟永远还是它，空项夹在中间一按删除就卡死。 */
@@ -9815,6 +10407,7 @@ function outdentLi(t, li){
   const list=li.parentElement;
   const parentLi=list && list.parentElement;
   if(!parentLi || parentLi.tagName!=='LI') return false;
+  undoPush(t, false);
   const rest=nextSiblings(li);
   parentLi.after(li);
   if(rest.length){
@@ -9826,20 +10419,31 @@ function outdentLi(t, li){
   const top=li.closest('.md>*'); if(top) top.dataset.dirty='1';
   t.touched=true; autoKick(t);
   caretEnd(li);
+  undoPush(t, true);
   return true;
 }
 function liftLiToP(t, li){
   const list=li.parentElement; if(!list) return;
+  undoPush(t, false);
   // 这一条在表里排第几：拆有序表时后半张接着原来的号，别从 1 重数（A 报告 R4）
   const k=[...list.children].filter(n=>n.tagName==='LI').indexOf(li);
   const rest=nextSiblings(li);
   const p=document.createElement('p');
   p.dataset.dirty='1';
-  while(li.firstChild){
-    const c=li.firstChild;
-    if(c.nodeType===1 && /^(UL|OL|INPUT)$/.test(c.tagName)) break;
+  const subs=[];
+  const isTask=li.classList.contains('task');
+  [...li.childNodes].forEach(c=>{
+    if(c.nodeType===1 && c.tagName==='INPUT') return;          // 跳过待办勾选框，不 break 丢正文
+    if(c.nodeType===1 && /^(UL|OL)$/.test(c.tagName)){ subs.push(c); return; }
+    if(isTask && c.nodeType===1 && c.tagName==='SPAN'){
+      [...c.childNodes].forEach(sc=>{
+        if(sc.nodeType===1 && /^(UL|OL)$/.test(sc.tagName)) subs.push(sc);
+        else p.appendChild(sc);
+      });
+      return;
+    }
     p.appendChild(c);
-  }
+  });
   ensureBr(p);
   // 劈出来的几块带上原表的块号（跟浏览器劈段一样抄过去）：块号一重，每一块都按眼前的样子写，
   // 台账里原表那一份谁也不抄（见 bodyPlan）
@@ -9848,6 +10452,13 @@ function liftLiToP(t, li){
   li.remove();
   if(!list.children.length) list.replaceWith(p);
   else { list.dataset.dirty='1'; list.after(p); }
+  let anchor=p;
+  subs.forEach(sub=>{
+    sub.dataset.dirty='1';
+    if(bid!==undefined){ sub.dataset.bid=bid; if(be!==undefined) sub.dataset.be=be; }
+    anchor.after(sub);
+    anchor=sub;
+  });
   if(rest.length){
     const nx=document.createElement(list.tagName);
     nx.dataset.dirty='1';
@@ -9857,38 +10468,30 @@ function liftLiToP(t, li){
       if(st!==1) nx.setAttribute('start', String(st));
     }
     rest.forEach(n=>nx.appendChild(n));
-    p.after(nx);
+    anchor.after(nx);
     // 首项退出、后面的全搬走了：原表空着别留在 DOM 里——之后在这一段打「- 」
     // 会并进这张空表、后半张不并，又劈成两段（A 报告 R5）
     if(list.isConnected && !list.children.length) list.remove();
   }
   t.touched=true; autoKick(t);
   caretEnd(p, true);
+  undoPush(t, true);
 }
 function exitOrOutdentLi(t, li){
   if(outdentLi(t, li)) return;
   liftLiToP(t, li);
 }
-/* 待办项上回车 → 下一条还是待办。
-   不接住的话落到 contenteditable 的默认行为：WebKit 把 <li> 从光标处劈开，
-   <input> 在光标之前、留在上半个 li 里，新起的那个继承了 class="task" 却
-   没有勾选框——看着是一条悬空的文字（li.task 是 flex 且 list-style:none，
-   连项目符号都没有），存盘时 listMd 看 cb 为 null，写出来是普通列表项 `- 文字`。
-   光标后面的文字跟着搬进新项；li 下面挂着的子列表留在原处不动。
-   空待办项上回车不走这里——上面那条空 li 分支先接走了，跟普通列表一样退出列表。 */
+/* 待办项上回车 → 下一条还是待办。 */
 function splitTaskLi(t, li){
+  undoPush(t, false);
   const span=li.querySelector(':scope > span') || li;
   let tail=null;
   try{
     const s=getSelection(), r=s.getRangeAt(0), rr=r.cloneRange();
     rr.selectNodeContents(span);
-    /* 选中几个字再回车：跟别处一样，那几个字先被删掉，再从光标处劈开。
-       只搬「选区之后」的话选中的内容会原地留下（审查 S9）。
-       整个选区落在这一条的正文里才这么办——跨到别的 li 的选区一律沿老路
-       （从选区末尾切），deleteContents 会一路删过去，连勾选框一起带走。 */
     const inSpan=span.contains(r.commonAncestorContainer);
     if(inSpan){
-      if(!r.collapsed) r.deleteContents();      // 删完 r 自己收成光标，下面那句拿的就是光标位置
+      if(!r.collapsed) r.deleteContents();
       rr.setStart(r.startContainer, r.startOffset);
     }else{
       rr.setStart(r.endContainer, r.endOffset);
@@ -9898,7 +10501,7 @@ function splitTaskLi(t, li){
   const nl=document.createElement('li');
   nl.className='task';
   const cb=document.createElement('input');
-  cb.type='checkbox';                            // 新起的一条永远是没勾的
+  cb.type='checkbox';
   const sp=document.createElement('span');
   if(tail) sp.appendChild(tail);
   nl.appendChild(cb); nl.appendChild(sp);
@@ -9907,12 +10510,13 @@ function splitTaskLi(t, li){
   const top=li.closest('.md>*'); if(top) top.dataset.dirty='1';
   t.touched=true;
   caretEnd(sp, true);
-  autoKick(t);                                   // 观察器没开 attributes，新 input 靠这一句推
+  autoKick(t);
+  undoPush(t, true);
 }
-/* 空项上按删除：只拿掉这一条，光标落到上一条末尾。不要做出缩——
-   夹在中间的空项做出缩会把后面整段列表拖走，而且原先那圈兄弟会卡死。 */
+/* 空项上按删除：只拿掉这一条，光标落到上一条末尾。 */
 function removeEmptyLi(t, li){
   const list=li.parentElement; if(!list) return;
+  undoPush(t, false);
   const prev=li.previousElementSibling;
   const parentLi=list.parentElement && list.parentElement.tagName==='LI' ? list.parentElement : null;
   li.remove();
@@ -9925,6 +10529,7 @@ function removeEmptyLi(t, li){
       const first=[...list.children].find(n=>n.tagName==='LI');
       if(first) caretEnd(first, true);
     }
+    undoPush(t, true);
     return;
   }
   if(parentLi){
@@ -9932,6 +10537,7 @@ function removeEmptyLi(t, li){
     list.remove();
     if(top) top.dataset.dirty='1';
     caretEnd(parentLi);
+    undoPush(t, true);
     return;
   }
   const p=document.createElement('p');
@@ -9939,6 +10545,7 @@ function removeEmptyLi(t, li){
   ensureBr(p);
   list.replaceWith(p);
   caretEnd(p, true);
+  undoPush(t, true);
 }
 
 /* 行内标记。已经在这个标记里就取消，跟加粗按钮该有的行为一致。 */
@@ -9951,33 +10558,44 @@ function closestTag(n, tag){
   return null;
 }
 function unwrapEl(n){
+  const md=closestMd(n);
+  const keep=md ? saveSel(md) : null;
   const f=document.createDocumentFragment();
   while(n.firstChild) f.appendChild(n.firstChild);
   n.replaceWith(f);
+  if(md && keep) restoreSel(md, keep);
 }
-/* 选区跨了好几块（段落、列表项、格子）：按块切开，每块各包一层。以前整个
-   extractContents 再包，几个 <p> 一起装进一个 <strong>，造出「顶层 <strong> 里套段落」
-   ——存不进，也画不回去（B 报告 E 类，S14）。代码块里不加格式（写不进 md）；
-   双链是原子，选区切在它字中间就把整个双链算进来，别把它劈成两半。 */
+/* 选区跨了好几块（段落、列表项、格子）：按块切开，每块各包一层。 */
 function wrapInline(tag, attrs){
   const s=getSelection(); if(!s || !s.rangeCount) return;
   const r=s.getRangeAt(0);
+  const t=active();
   const cur=closestTag(r.commonAncestorContainer, tag);
-  if(cur && !attrs){ unwrapEl(cur); return; }
+  if(cur && !attrs){
+    if(t && t.editing) undoPush(t, false);
+    const topBlk=cur.closest('.md>*');
+    unwrapEl(cur);
+    if(topBlk) topBlk.dataset.dirty='1';
+    if(t && t.editing) undoPush(t, true);
+    return;
+  }
   if(r.collapsed) return;
   const parts=rangeByBlock(r);
   if(!parts.length) return;
+  if(t && t.editing) undoPush(t, false);
   const made=parts.map(pr=>{
     const el=document.createElement(tag);
     if(attrs) for(const k in attrs) el.setAttribute(k, attrs[k]);
     try{ pr.surroundContents(el); }
     catch(e){ el.appendChild(pr.extractContents()); pr.insertNode(el); }
+    const topBlk=el.closest('.md>*'); if(topBlk) topBlk.dataset.dirty='1';
     return el;
   });
   const nr=document.createRange();
   const last=made[made.length-1];
   nr.setStart(made[0], 0); nr.setEnd(last, last.childNodes.length);
   s.removeAllRanges(); s.addRange(nr);
+  if(t && t.editing) undoPush(t, true);
 }
 /* 一个选区按「可落点块」（段落、标题、列表项、格子）切成几段，每段只在一块里头 */
 function rangeByBlock(r){
@@ -10045,7 +10663,7 @@ function fmtAction(a){
   else if(a==='code'){ wrapInline('CODE'); }
   else if(a==='link'){
     const cur=closestTag(getSelection().anchorNode,'A');
-    if(cur){ unwrapEl(cur); }
+    if(cur){ undoPush(t, false); unwrapEl(cur); undoPush(t, true); }
     else{
       const u=prompt(TR('链接地址')); if(!u || !u.trim()) return;
       wrapInline('A', linkAttrs(u, dirOf(t.path)));
@@ -10102,6 +10720,9 @@ document.addEventListener('selectionchange', ()=>{
   placeFmt._tm=setTimeout(placeFmt, 60);
   const t=active();
   if(!t || !t.editing) return;
+  const bNow=curBlock(t);
+  if(t._undoBlk && bNow && bNow!==t._undoBlk && t.undoT && !COMPOSING) undoPush(t, false);
+  if(bNow) t._undoBlk=bNow;
   caretOutOfAtom(t);
   slashAway();                                        // 光标离开了打「/」的那一段：收起菜单
   if(t.redraw && t.redraw.size) redrawAway(t);       // 光标离开了照存过的那一块：按文件重画
@@ -10169,17 +10790,58 @@ function olOk(num, blk){
 }
 
 let COMPOSING=false;
+function flushAfterCompose(t){
+  if(t && t.editing && paneOf(t) && !paneOf(t).classList.contains('src')){
+    const md=paneOf(t).querySelector('.md');
+    const stray=[...md.childNodes].filter(n=>n.nodeType===3 && tidyTxt(n.nodeValue).trim());
+    const dirtyList=[...md.children].filter(el=>el.nodeType===1 && el.dataset.dirty && !el.hasAttribute('data-lock')
+                                            && el.tagName!=='TEXTAREA' && !el.dataset.chrome);
+    if(stray.length || dirtyList.length){
+      unwatch(t);
+      const before=md.innerHTML, keep=saveSel(md);
+      if(stray.length) wrapStray(md, stray);
+      dirtyList.forEach(b=>{ if(b.isConnected) cleanBlock(b); });
+      if(md.innerHTML!==before) restoreSel(md, keep);
+      watchEdits(t);
+      if(stray.length){ t.touched=true; autoKick(t); undoKick(t); }
+    }
+    syncPh(t);
+    if(t.id===curTab) syncTabTitle(t);
+  }
+  TABS.forEach(tb=>{
+    if(tb.saveAfterCompose){
+      tb.saveAfterCompose=false;
+      if(tb.editing && dirty(tb) && !tb.trashing) saveEdit(false, {tab:tb, auto:true});
+    }
+  });
+}
 document.addEventListener('compositionstart', ()=>{ COMPOSING=true; });
 document.addEventListener('compositionend', ()=>{
   COMPOSING=false;
   const t=active();
-  if(t && t.editing) requestAnimationFrame(()=>{
-    syncPh(t);
-    if(t.id===curTab) syncTabTitle(t);
-    tryMdShortcut(t);
-    maybeSlash(t);
+  requestAnimationFrame(()=>{
+    if(COMPOSING) return;
+    flushAfterCompose(t);
+    if(t && t.editing && paneOf(t) && !paneOf(t).classList.contains('src')){
+      tryMdShortcut(t);
+      maybeSlash(t);
+    }
   });
 });
+// 兜底复位 COMPOSING：防止输入法漏发 compositionend 导致整个编辑器与自动保存卡死
+addEventListener('blur', ()=>{
+  if(!COMPOSING) return;
+  COMPOSING=false;
+  const t=active();
+  requestAnimationFrame(()=>{ if(!COMPOSING) flushAfterCompose(t); });
+});
+document.addEventListener('keydown', e=>{
+  if(COMPOSING && !e.isComposing && e.keyCode!==229 && e.key!=='Process'){
+    COMPOSING=false;
+    const t=active();
+    requestAnimationFrame(()=>{ if(!COMPOSING) flushAfterCompose(t); });
+  }
+}, true);
 
 function tryMdShortcut(t){
   if(!t || !t.editing || COMPOSING) return false;
@@ -10198,8 +10860,12 @@ function tryMdShortcut(t){
     if(!m) continue;
     const k=kind(m, blk);
     if(!k) continue;
-    const rest=tidyTxt(blk.textContent).slice(before.length);
-    retype(t, blk, k, rest);
+    undoPush(t, false);
+    // 仅删掉行首标记文本，把该段落剩下的原有 DOM 子节点（加粗、链接、图片等）原封不动搬进新块，光标放新块开头
+    pre.deleteContents();
+    const frag=document.createDocumentFragment();
+    while(blk.firstChild) frag.appendChild(blk.firstChild);
+    retype(t, blk, k, '', {frag, caretStart:true});
     return true;
   }
   return false;
@@ -10221,12 +10887,25 @@ function edKey(t, e){
 
   if(cmd && !e.shiftKey && !e.altKey){
     const k=e.key.toLowerCase();
+    if(e.key==='Enter'){ e.preventDefault(); e.stopPropagation(); finishEdit(); return; }
+    if(k==='z'){ e.preventDefault(); e.stopPropagation(); undoStep(t, -1); return; }
+    if(k==='y'){ e.preventDefault(); e.stopPropagation(); undoStep(t, 1); return; }
     if(k==='b'){ e.preventDefault(); wrapInline('STRONG'); t.touched=true; autoKick(t); return; }
     if(k==='i'){ e.preventDefault(); wrapInline('EM'); t.touched=true; autoKick(t); return; }
     if(k==='e'){ e.preventDefault(); wrapInline('CODE'); t.touched=true; autoKick(t); return; }
   }
-  if(cmd && e.shiftKey && e.key.toLowerCase()==='x'){
-    e.preventDefault(); wrapInline('DEL'); t.touched=true; autoKick(t); return;
+  if(cmd && e.shiftKey && !e.altKey){
+    const k=e.key.toLowerCase();
+    if(k==='z'){ e.preventDefault(); e.stopPropagation(); undoStep(t, 1); return; }
+    if(k==='k'){
+      e.preventDefault(); e.stopPropagation();
+      const s=getSelection();
+      if((!s || s.isCollapsed) && !closestTag(s && s.anchorNode, 'A')){
+        notify(TR('先将光标放进正文，或选中一段文字。')); return;
+      }
+      fmtAction('link'); return;
+    }
+    if(k==='x'){ e.preventDefault(); wrapInline('DEL'); t.touched=true; autoKick(t); return; }
   }
   /* ⌥⌘E 调出这一块的源码。这里必须认 e.code 不能认 e.key：
      macOS 上 Option+E 是重音符号的死键，按下去 e.key 拿到的不是 'e'，
@@ -10258,23 +10937,75 @@ function edKey(t, e){
       removeEmptyLi(t, li);
       return;
     }
-    /* 段首退格、上一块是代码块／表格／分隔线／锁住的块：别交给浏览器——它会把这一段的字
-       并进 <pre>（落在 <code> 外面，存盘时丢，S15/S39）、并进表格最后一格，
-       或者把锁住的整块删掉。自己接管：
-         分隔线 → 删掉分隔线；锁住的块 → 不动；
-         代码块／表格 → 这一段是空的就删掉它，光标去上一块末尾；有字就只挪光标，不合并。
-       ⌥⌫（删词）、⌘⌫（删到行首）在段首也是并段，一样接管（R 报告 P3-2）。 */
+    // 非空待办项文字开头按 Backspace：先取消待办变为普通列表项，避免浏览器把 checkbox 残留进上一项引发 stuck
+    if(!cmd && !e.altKey && li && li.classList.contains('task') && s && s.isCollapsed){
+      const cb=li.querySelector(':scope > input[type=checkbox]');
+      const sp=li.querySelector(':scope > span');
+      if(cb && isAtBlockStart(sp || li, s.getRangeAt(0))){
+        e.preventDefault();
+        undoPush(t, false);
+        li.querySelectorAll(':scope > input[type=checkbox]').forEach(x=>x.remove());
+        li.classList.remove('task');
+        if(sp) unwrapKeep(sp);
+        const top=li.closest('.md>*')||li;
+        top.dataset.dirty='1';
+        caretEnd(li, true);
+        t.touched=true; autoKick(t); undoPush(t, true);
+        return;
+      }
+    }
+    // 引用首段段首按 Backspace：把该段提到引用前变成普通段落
+    if(!cmd && !e.altKey && s && s.isCollapsed && blk.tagName==='BLOCKQUOTE'){
+      const qp=closestTag(s.anchorNode, 'P');
+      if(qp && qp.parentElement===blk && qp===blk.firstElementChild && isAtBlockStart(qp, s.getRangeAt(0))){
+        e.preventDefault();
+        undoPush(t, false);
+        const p=document.createElement('p'); p.dataset.dirty='1';
+        while(qp.firstChild) p.appendChild(qp.firstChild);
+        ensureBr(p);
+        const bid=blk.dataset.bid, be=blk.dataset.be;
+        if(bid!==undefined){ p.dataset.bid=bid; if(be!==undefined) p.dataset.be=be; }
+        qp.remove();
+        if(!blk.children.length) blk.replaceWith(p);
+        else{ blk.dataset.dirty='1'; blk.before(p); }
+        caretEnd(p, true);
+        t.touched=true; autoKick(t); undoPush(t, true);
+        return;
+      }
+    }
+    /* 段首退格、上一块是代码块／表格／分隔线／锁住的块：别交给浏览器 */
     if(s && s.isCollapsed && /^(P|H[1-6])$/.test(blk.tagName) && caretAtStart(blk)){
       const prev=blk.previousElementSibling;
       const tw=prev && (prev.tagName==='TABLE' || (prev.tagName==='DIV' && prev.classList.contains('tw')));
       if(prev && (prev.hasAttribute('data-lock') || prev.tagName==='PRE' || prev.tagName==='HR' || tw)){
         e.preventDefault();
         if(prev.hasAttribute('data-lock')) return;
-        if(prev.tagName==='HR'){ prev.remove(); t.touched=true; autoKick(t); return; }
+        undoPush(t, false);
+        if(prev.tagName==='HR'){ prev.remove(); t.touched=true; autoKick(t); undoPush(t, true); return; }
         const spot = prev.tagName==='PRE' ? (prev.querySelector('code')||prev)
                    : ([...prev.querySelectorAll('td,th')].pop() || prev);
-        if(isBlankBlock(blk)){ blk.remove(); t.touched=true; autoKick(t); }
+        if(isBlankBlock(blk)){ blk.remove(); t.touched=true; autoKick(t); undoPush(t, true); }
         caretEnd(spot);
+        return;
+      }
+    }
+  }
+
+  // Delete：段尾前向删除，紧邻下一块是代码块／表格／分隔线／锁住块时对称保护
+  if(e.key==='Delete'){
+    const s=getSelection();
+    if(s && s.isCollapsed && /^(P|H[1-6])$/.test(blk.tagName) && isAtBlockEnd(blk, s.getRangeAt(0))){
+      const next=blk.nextElementSibling;
+      const tw=next && (next.tagName==='TABLE' || (next.tagName==='DIV' && next.classList.contains('tw')));
+      if(next && (next.hasAttribute('data-lock') || next.tagName==='PRE' || next.tagName==='HR' || tw)){
+        e.preventDefault();
+        if(next.hasAttribute('data-lock')) return;
+        undoPush(t, false);
+        if(next.tagName==='HR'){ next.remove(); t.touched=true; autoKick(t); undoPush(t, true); return; }
+        const spot = next.tagName==='PRE' ? (next.querySelector('code')||next)
+                   : (next.querySelector('th,td') || next);
+        if(isBlankBlock(blk)){ blk.remove(); t.touched=true; autoKick(t); undoPush(t, true); }
+        caretEnd(spot, true);
         return;
       }
     }
@@ -10282,17 +11013,11 @@ function edKey(t, e){
 
   if(e.key==='Enter'){
     if(e.metaKey || e.ctrlKey) return;
-    // 代码块里回车就是换行，别把块拆了。走 insertLineBreak：WebKit（壳）里 insertText('\n')
-    // 会把 <pre> 从光标处劈成两个代码块（存下去就是两段代码），Chromium 不会；
-    // insertLineBreak 在代码里两个内核都只插一个换行（实测，G 轮 W24）
     if(blk.tagName==='PRE'){
       e.preventDefault();
       document.execCommand('insertLineBreak');
       return;
     }
-    // 表格格子里回车 → 格子内换行，正是 markdown 表格里 <br> 的用法。
-    // 走 insertLineBreak：格子末尾它会补一个占位 <br>、光标落在新的一行上；以前 insertHTML('<br>')
-    // 两个内核都把光标留在那个 <br> 前面，回车看起来没反应，再打的字接在原行后面（B §8-4、S33）
     const cell=closestTag(getSelection().anchorNode,'TD') || closestTag(getSelection().anchorNode,'TH');
     if(cell){ e.preventDefault(); document.execCommand('insertLineBreak'); t.touched=true; autoKick(t); return; }
 
@@ -10309,12 +11034,37 @@ function edKey(t, e){
       }
       if(/^(-{3,}|\*{3,}|_{3,})$/.test(txt)){
         e.preventDefault();
+        undoPush(t, false);
         const hr=retype(t, blk, 'hr', '');
         const p=document.createElement('p'); p.dataset.dirty='1';
-        ensureBr(p); hr.after(p); caretEnd(p, true); return;
+        ensureBr(p); hr.after(p); caretEnd(p, true); undoPush(t, true); return;
       }
       if(/^```/.test(txt)){
         e.preventDefault(); retype(t, blk, 'pre', ''); return;
+      }
+    }
+
+    // 引用末尾空 <p> 按 Enter：退出引用并在其后起新段落（若引用仅这一空段则直接转为 <p>）
+    if(blk.tagName==='BLOCKQUOTE'){
+      const s=getSelection();
+      const qp=closestTag(s && s.anchorNode, 'P');
+      if(qp && qp.parentElement===blk && s && s.isCollapsed && isBlankBlock(qp) && qp===blk.lastElementChild){
+        e.preventDefault();
+        undoPush(t, false);
+        const p=document.createElement('p'); p.dataset.dirty='1'; ensureBr(p);
+        const ps=[...blk.children].filter(c=>c.tagName==='P');
+        if(ps.length<=1){
+          const bid=blk.dataset.bid, be=blk.dataset.be;
+          if(bid!==undefined){ p.dataset.bid=bid; if(be!==undefined) p.dataset.be=be; }
+          blk.replaceWith(p);
+        }else{
+          qp.remove();
+          blk.dataset.dirty='1';
+          blk.after(p);
+        }
+        caretEnd(p, true);
+        t.touched=true; autoKick(t); undoPush(t, true);
+        return;
       }
     }
 
@@ -10324,7 +11074,6 @@ function edKey(t, e){
       exitOrOutdentLi(t, li);
       return;
     }
-    // 非空待办项上回车 → 再来一条待办（空的那条已经被上面接走，退出列表）
     if(li && li.classList.contains('task') && li.querySelector(':scope > input[type=checkbox]')){
       e.preventDefault();
       splitTaskLi(t, li);
@@ -10332,27 +11081,26 @@ function edKey(t, e){
     }
 
     // 标题末尾回车 → 下面起一个正文段，而不是再来一个标题。
-    // 下面已经有一个空段（新建笔记会先垫一个）就落到那一段，不再插一层。
     if(/^H[1-6]$/.test(blk.tagName)){
       const s=getSelection();
       const r=s.getRangeAt(0), tail=r.cloneRange();
       tail.selectNodeContents(blk); tail.setStart(r.endContainer, r.endOffset);
       if(!tail.toString().trim()){
         e.preventDefault();
+        undoPush(t, false);
         let p=blk.nextElementSibling;
         if(!(p && p.tagName==='P' && isBlankBlock(p))){
           p=document.createElement('p'); p.dataset.dirty='1';
           ensureBr(p);
           blk.after(p);
         }
-        caretEnd(p, true); t.touched=true; autoKick(t); return;
+        caretEnd(p, true); t.touched=true; autoKick(t); undoPush(t, true); return;
       }
     }
   }
 }
 
-/* 表格里 Tab 跳下一格；停在最后一格再按就补一行。
-   库里一千八百多份文件带表，这条比什么都常用。 */
+/* 表格里 Tab 跳下一格；停在最后一格再按就补一行。 */
 function hopCell(t, cell, back){
   const row=cell.parentElement, tb=row.closest('table');
   const cells=[...tb.querySelectorAll('td,th')];
@@ -10360,13 +11108,13 @@ function hopCell(t, cell, back){
   if(i<0) return;
   if(i>=cells.length){
     if(back) return;
+    undoPush(t, false);
     const tr=document.createElement('tr');
     const n=row.children.length;
     for(let k=0;k<n;k++){
       const td=document.createElement('td');
       const ref=tb.rows[tb.rows.length-1].children[k];
       if(ref && ref.getAttribute('style')) td.setAttribute('style', ref.getAttribute('style'));
-      // 空格子就留空，跟 md2html 渲染出来的一模一样（光标落进去时 ensureBr 自会补 <br>）
       tr.appendChild(td);
     }
     (tb.tBodies[0]||tb).appendChild(tr);
@@ -10374,34 +11122,26 @@ function hopCell(t, cell, back){
     const blk=tb.closest('[data-bid]') || tb.parentElement;
     if(blk) blk.dataset.dirty='1';
     caretEnd(tr.firstElementChild, true);
+    undoPush(t, true);
     return;
   }
   caretEnd(cells[i], true);
 }
 
-/* 粘贴。
-   直接放行 HTML 的话，从网页和 Word 里粘来的一堆 <span style> 会灌进正文，
-   反解不回 markdown。所以没图时仍然只收纯文本，按 markdown 解析后再插。
-   飞书聊天、网页文章那种「文字夹着几张图」是另一回事：图在 text/html 的
-   <img> 里，不在 files 里；只取 text/plain 就只剩字。这种把 HTML 拆成
-   「文字块 + 图」，图落到这份 md 旁边的 _图/，插进去的仍是编辑器认得的
-   <p> 和 <img data-u>，样式丢掉、图留下。 */
+/* 粘贴。 */
 function onPaste(t, e){
   const dt=e.clipboardData; if(!dt) return;
   const html=dt.getData('text/html')||'';
   const txt=(dt.getData('text/plain')||'').replace(/\r\n/g,'\n');
   const files=clipImageFiles(dt);
   const s=getSelection();
-  // 光标在代码块里：原样插字，换行就是换行，不当 markdown 解析、不拆成段落
-  // （按一行一段插进 <pre> 会被洗成挤在一起的一行）。图不进代码块。
   if(closestTag(s && s.anchorNode, 'PRE')){
     e.preventDefault();
-    // 剪贴板里只有图（截图、飞书图片）：代码块收不了图，说一声，别当改过了
     if(!txt){ if(files.length || /<img\b/i.test(html) || clipLooksLikeImage(dt)) notify(TR('代码块里放不了图')); return; }
+    undoPush(t, false);
     preInsert(txt);
-    t.touched=true; autoKick(t); return;
+    t.touched=true; autoKick(t); undoPush(t, true); return;
   }
-  // 选着字粘一条网址进来 → 直接变成链接，这是最常用的一下
   if(s && !s.isCollapsed && /^(https?:\/\/|file:\/\/)\S+$/.test(txt.trim())
      && !/<img\b/i.test(html) && files.length===0){
     e.preventDefault();
@@ -10409,9 +11149,13 @@ function onPaste(t, e){
     t.touched=true; autoKick(t); return;
   }
   const hasImgTag=/<img\b/i.test(html);
-  // 飞书在 Mac 上常常只往剪贴板塞一张 PNG，WKWebView 的 clipboardData.files
-  // 是空的。有图标签、多张文件、或者类型里写着 image/png，都走混贴（壳里再读原生剪贴板）。
-  if(hasImgTag || files.length>1 || (files.length===0 && (clipLooksLikeImage(dt) || SHELL))){
+  // SHELL 模式下仅当剪贴板明确只有纯文本（无 html、非空 txt、无 files、不满足 clipLooksLikeImage、
+  // 且 dt.types 仅含纯文本类不含 Files/public.file-url/text/rtf/image/*）才走同步纯文本快路，
+  // 其余含 HTML 或其他类型的一律走 pasteMixed + clipPeek 防止漏检原生图片。
+  const dtTypes=[...(dt.types||[])].map(x=>String(x||'').toLowerCase());
+  const pureTextTypes=!dtTypes.length || dtTypes.every(tp=>tp==='text/plain' || tp==='text' || tp==='public.utf8-plain-text');
+  const shellPureText=SHELL && !html && !!txt.trim() && files.length===0 && !clipLooksLikeImage(dt) && pureTextTypes;
+  if(hasImgTag || files.length>1 || (files.length===0 && (clipLooksLikeImage(dt) || (SHELL && !shellPureText)))){
     e.preventDefault();
     pasteMixed(t, {html, txt, files});
     return;
@@ -10421,8 +11165,13 @@ function onPaste(t, e){
   }
   e.preventDefault();
   if(!txt) return;
-  document.execCommand('insertHTML', false, pasteHtml(txt, dirOf(t.path)));
-  t.touched=true; autoKick(t);
+  const htmlOut=pasteHtml(txt, dirOf(t.path));
+  if(!htmlOut) return;
+  undoPush(t, false);
+  const md=paneOf(t) && paneOf(t).querySelector('.md');
+  if(md && /<(?:p|h[1-6]|ul|ol|pre|blockquote|div|table)\b/i.test(htmlOut)) pasteLeaveHeading(md);
+  document.execCommand('insertHTML', false, htmlOut);
+  t.touched=true; autoKick(t); undoPush(t, true);
 }
 
 /* 代码块里插一段多行的字（粘贴）。整段 insertText 碰到换行，WebKit（壳）会把 <pre> 劈成好几个
@@ -10520,7 +11269,7 @@ function pasteRows(kids){
 /* 相邻的两行普通文字之间补一个空行，让 md2html 把它们画成两段；结构行和围栏里不动 */
 function pasteLines(txt){
   const L=String(txt||'').split('\n'), out=[];
-  const para = i => { const l=L[i]; return !!l.trim() && !/^\s*(\||#{1,6}\s|>)/.test(l) && !fenceAt(L, i) && !LIRE.test(l)
+  const para = i => { const l=L[i]; return !!l.trim() && !/^\s*(\||>)/.test(l) && !/^ {0,3}#{1,6}\s/.test(l) && !fenceAt(L, i) && !LIRE.test(l)
                     && !/^\s*([-*_])\s*\1\s*\1[\s\-*_]*$/.test(l); };
   let fo=null;
   L.forEach((l, i)=>{
@@ -10734,6 +11483,54 @@ async function resolvePastedImg(t, piece){
   return '';
 }
 
+/* 异步粘贴落回后台标签时，纯用 DOM Range 写入原标签 t 的 .md，绝不调 execCommand 或碰全局选区。 */
+function insertHtmlSilent(md, htmlOut, keep, leaveHeading){
+  const box=document.createElement('div');
+  box.innerHTML=htmlOut;
+  const nodes=[...box.childNodes];
+  if(!nodes.length) return;
+  const hasBlock=nodes.some(n=>n.nodeType===1 && /^(P|H[1-6]|UL|OL|PRE|BLOCKQUOTE|DIV|TABLE|HR)$/.test(n.tagName));
+  let r=rangeFromSavedSel(md, keep);
+  let topBlk=null;
+  if(r){
+    let n=r.startContainer;
+    while(n && n!==md && n.parentNode!==md) n=n.parentNode;
+    if(n && n.parentNode===md && n.nodeType===1 && !n.dataset.chrome) topBlk=n;
+  }
+  if(leaveHeading && topBlk && /^H[1-6]$/.test(topBlk.tagName)){
+    let p=topBlk.nextElementSibling;
+    if(!p || p.parentNode!==md || p.tagName!=='P'){
+      p=document.createElement('p'); p.dataset.dirty='1'; ensureBr(p); topBlk.after(p);
+    }
+    topBlk=p;
+    r=document.createRange();
+    r.setStart(p, 0); r.collapse(true);
+  }
+  if(!hasBlock && r){
+    r.deleteContents();
+    const frag=document.createDocumentFragment();
+    nodes.forEach(n=>frag.appendChild(n));
+    r.insertNode(frag);
+    if(topBlk) topBlk.dataset.dirty='1';
+    return;
+  }
+  const toInsert=nodes.map(n=>{
+    if(n.nodeType===1){ n.dataset.dirty='1'; return n; }
+    if(n.nodeType===3 && tidyTxt(n.nodeValue).trim()){
+      const p=document.createElement('p'); p.dataset.dirty='1'; p.appendChild(n); return p;
+    }
+    return null;
+  }).filter(Boolean);
+  if(!toInsert.length) return;
+  if(topBlk && topBlk.tagName==='P' && isBlankBlock(topBlk) && !topBlk.hasAttribute('data-lock')){
+    topBlk.replaceWith(...toInsert);
+  }else if(topBlk){
+    topBlk.after(...toInsert);
+  }else{
+    md.appendChild(...toInsert);
+  }
+}
+
 async function pasteMixed(t, src){
   if(!IS_HTTP){ flash(TR('贴图要服务在跑')); return; }
   if(!canEditPath(t.path) || t.ext){ flash(TR('这一份不能改')); return; }
@@ -10742,6 +11539,7 @@ async function pasteMixed(t, src){
   if(t.pasteBusy) return;
   t.pasteBusy=true;
   const keep=saveSel(md);
+  const origPath=t.path, gen=t.editGen|0;
   try{
     let html=src.html||'';
     let pieces=htmlClipboardPieces(html);
@@ -10790,23 +11588,44 @@ async function pasteMixed(t, src){
         if(rel) resolved.push({kind:'img', rel});
       }
     }
-    restoreSel(md, keep);
+    // 异步上传完成：若已退出编辑、关标签、切源码或换篇，放弃插 DOM 并轻提示
+    const pNow=paneOf(t), mdNow=pNow && pNow.querySelector('.md');
+    if(!pNow || !mdNow || !t.editing || pNow.classList.contains('src') || t.path!==origPath || (t.editGen|0)!==gen){
+      flash(TR('已退出编辑，未插入粘贴内容'));
+      return;
+    }
+    const isCur=(t.id===curTab);
+    if(isCur) restoreSel(mdNow, keep);
     let htmlOut='';
-    // 这一下只有字、没有图（壳里所有纯文字粘贴都走这里，5.13.2 起）：跟浏览器那条路一样，
-    // 一段就行内插，光标在列表项／格子里就用 <br> 接（见 pasteHtml）
     const textOnly=resolved.length && resolved.every(x=>x.kind==='text');
-    if(textOnly) htmlOut=pasteHtml(resolved.map(x=>x.text).join('\n'), dirOf(t.path));
-    else{
+    const savedAt=isCur ? (()=>{ const s=getSelection(); return s&&s.rangeCount?s.anchorNode:null; })()
+                        : (()=>{ const rr=rangeFromSavedSel(mdNow, keep); return rr?rr.startContainer:null; })();
+    if(textOnly){
+      // pasteHtml 读取当前选区来判是否在 li/td/quote；后台标签走 range 判断
+      if(isCur){
+        htmlOut=pasteHtml(resolved.map(x=>x.text).join('\n'), dirOf(t.path));
+      }else{
+        const box=document.createElement('div');
+        box.innerHTML=md2html(pasteLines(resolved.map(x=>x.text).join('\n')), dirOf(t.path), 0);
+        const kids=[...box.children];
+        if(kids.length===1 && kids[0].tagName==='P') htmlOut=kids[0].innerHTML;
+        else{
+          const li=closestTag(savedAt,'LI'), cell=closestTag(savedAt,'TD')||closestTag(savedAt,'TH'), quote=closestTag(savedAt,'BLOCKQUOTE');
+          if(!li && !cell && !quote) htmlOut=box.innerHTML;
+          else if(li && !cell && kids.some(k=>k.tagName==='UL'||k.tagName==='OL') && kids.every(k=>/^(P|UL|OL)$/.test(k.tagName))) htmlOut=box.innerHTML;
+          else{
+            const rows=pasteRows(kids);
+            htmlOut=(quote && !li && !cell) ? rows.map(r=>'<p>'+(r||'<br>')+'</p>').join('') : rows.join('<br>');
+          }
+        }
+      }
+    }else{
       const imgTag=piece=>{
         const alt=esc(piece.alt||'');
         return `<img src="${esc(resolveRef(piece.rel, dirOf(t.path), true))}" alt="${alt}" title="${alt}" data-u="${esc(piece.rel)}"`;
       };
-      const s=getSelection(), at=s && s.rangeCount ? s.anchorNode : null;
-      const li=closestTag(at,'LI'), cell=closestTag(at,'TD') || closestTag(at,'TH'), quote=closestTag(at,'BLOCKQUOTE');
+      const li=closestTag(savedAt,'LI'), cell=closestTag(savedAt,'TD') || closestTag(savedAt,'TH'), quote=closestTag(savedAt,'BLOCKQUOTE');
       if(li || cell || quote){
-        // 落在列表项／格子／引用里：跟纯文字粘贴（pasteHtml）一个口径，块级的东西一律降成行——
-        // 字逐行、图当行内图（「- 字 ![](图)」在 md 里成立），列表项、格子里 <br> 接，引用里一行一段。
-        // 以前整段块级 HTML 插进去，列表里冒出「子表后面还有图和字」，整块存不进（R 复审 P1-A）
         const rows=[];
         resolved.forEach(piece=>{
           if(piece.kind==='text'){
@@ -10828,49 +11647,60 @@ async function pasteMixed(t, src){
       if(failed) flash(TR('{n} 张图没贴上',{n:failed}));
       return;
     }
-    // 图文是好几段：光标停在标题里的话，浏览器会把第一段字塞进 h1，
-    // 还带一个 <span style>，存盘自检就过不去。先跳到标题后面再贴。
-    pasteLeaveHeading(md);
-    document.execCommand('insertHTML', false, htmlOut);
-    settleImgs(md);
-    [...md.children].forEach(el=>{ if(el.dataset.dirty) cleanBlock(el); });
-    t.touched=true; autoKick(t);
+    // 仅当含图片或包含块级标签时才跳出标题；在标题里粘单行纯文本绝不再被踢到正文
+    const leaveH = !textOnly || /<(?:p|h[1-6]|ul|ol|pre|blockquote|div|table)\b/i.test(htmlOut);
+    undoPush(t, false);
+    if(isCur){
+      if(leaveH) pasteLeaveHeading(mdNow);
+      document.execCommand('insertHTML', false, htmlOut);
+      settleImgs(mdNow, true);
+    }else{
+      insertHtmlSilent(mdNow, htmlOut, keep, leaveH);
+      settleImgs(mdNow, false);
+    }
+    [...mdNow.children].forEach(el=>{ if(el.dataset.dirty) cleanBlock(el); });
+    t.touched=true; autoKick(t); undoPush(t, true);
     if(failed) flash(TR('{n} 张图没贴上',{n:failed}));
   }catch(err){ flash(TR('图片上传失败')); }
   finally{ t.pasteBusy=false; }
 }
 
-/* 把粘进来的图写进这份 md 旁边的 _图/，再插一条跟渲染器一模一样的 <img>。
-   反解那边（blkMd 的 IMG 分支）认 data-u，所以这里必须带上原始相对路径，
-   不然存盘时会把解析后的完整 URL 写回 markdown。
-   v17 起：全库可编辑的 md 都能贴图（服务端同一道判据再拦一次）。 */
+/* 把粘进来的图写进这份 md 旁边的 _图/，再插一条跟渲染器一模一样的 <img>。 */
 async function pasteImg(t, file){
   if(!IS_HTTP){ flash(TR('贴图要服务在跑')); return; }
   if(!canEditPath(t.path) || t.ext){ flash(TR('这一份不能改')); return; }
   const p=paneOf(t), md=p && p.querySelector('.md');
   if(!md) return;
   const keep=saveSel(md);          // 上传要等一会儿，光标位置先记下来
+  const origPath=t.path, gen=t.editGen|0;
   flash(TR('图片上传中'));
   try{
     const r=await savePastedImg(t, {file});
     if(!r.ok){ flash(r.错误||TR('图片没写进去')); return; }
-    restoreSel(md, keep);
+    const pNow=paneOf(t), mdNow=pNow && pNow.querySelector('.md');
+    if(!pNow || !mdNow || !t.editing || pNow.classList.contains('src') || t.path!==origPath || (t.editGen|0)!==gen){
+      flash(TR('已退出编辑，未插入粘贴内容'));
+      return;
+    }
     const u=r.相对路径;
-    pasteLeaveHeading(md);
-    document.execCommand('insertHTML', false,
-      `<p><img src="${esc(resolveRef(u, dirOf(t.path), true))}" alt="" title="" data-u="${esc(u)}" data-fresh="1"></p>`);
-    settleImgs(md);
-    t.touched=true; autoKick(t);
+    const htmlOut=`<p><img src="${esc(resolveRef(u, dirOf(t.path), true))}" alt="" title="" data-u="${esc(u)}" data-fresh="1"></p>`;
+    undoPush(t, false);
+    if(t.id===curTab){
+      restoreSel(mdNow, keep);
+      pasteLeaveHeading(mdNow);
+      document.execCommand('insertHTML', false, htmlOut);
+      settleImgs(mdNow, true);
+    }else{
+      insertHtmlSilent(mdNow, htmlOut, keep, true);
+      settleImgs(mdNow, false);
+    }
+    [...mdNow.children].forEach(el=>{ if(el.dataset.dirty) cleanBlock(el); });
+    t.touched=true; autoKick(t); undoPush(t, true);
   }catch(err){ flash(TR('图片上传失败')); }
 }
 
-/* 刚插进去的图归位。
-
-   浏览器的 insertHTML 有个脾气：光标停在段首或段末（以及正文本来就是空的）时，
-   它不把 <img> 放进段落里，而是甩出来挂在正文根上。裸 <img> 不是这套编辑器认识的
-   顶层块，序列化时取不到内容，会被当空块丢掉——图在屏幕上好好的，一存盘就没了。
-   所以插完当场把它包回一个 <p>，再把光标放到最后一张图后面，接着打字就是图下面一段。 */
-function settleImgs(md){
+/* 刚插进去的图归位。moveCaret=false 时不动全局选区（用于后台标签异步插入）。 */
+function settleImgs(md, moveCaret){
   const ims=[...md.querySelectorAll('img[data-fresh]')];
   if(!ims.length) return;
   let last=null;
@@ -10885,7 +11715,7 @@ function settleImgs(md){
     if(blk.parentElement===md) blk.dataset.dirty='1';   // 新包的块没有 bid，盖章免得被抄旧源码
     last=im;
   });
-  if(!last) return;
+  if(!last || moveCaret===false) return;
   try{
     const r=document.createRange(); r.setStartAfter(last); r.collapse(true);
     const s=getSelection(); s.removeAllRanges(); s.addRange(r);
@@ -11072,16 +11902,18 @@ function syncBar(){
    关闭按钮里的脏点。 */
 let lastNat='';
 function syncNative(){
+  pushNativeState();
   const t=active();
   const d=TABS.some(dirty);                     // 窗口关闭钮上的脏点、关窗那道拦：哪个标签没存都算（审查 P0-1）
-  const sig=(t?t.path:'')+'|'+d;
+  const ed=!!(t && t.editing);
+  const sig=(t?t.path:'')+'|'+d+'|'+(ed?1:0);
   if(sig===lastNat) return;
   lastNat=sig;
   const file=hasDocNow(t);
   post({type:'doc', title:t?(t.title||''):null,
         path: file ? ((t&&!t.ext)?absOf(t.path):t.path) : null});
   post({type:'dirty', on:d});
-  post({type:'canedit', on:!!file && !t.ext && kindOfTab(t)==='md' && canEditPath(t.path)});
+  post({type:'canedit', on:!!file && !t.ext && !ed && kindOfTab(t)==='md' && canEditPath(t.path)});
 }
 
 /* ── 进／出编辑态 ───────────────────────
@@ -11089,64 +11921,146 @@ function syncNative(){
 async function startEdit(opt){
   opt=opt||{};
   const t=active();
-  if(!t || t.ext || !canEditPath(t.path) || t.editing) return;
-  const p=paneOf(t);
+  if(!t || t.ext || !canEditPath(t.path) || t.editing || t.starting) return;
+  const p=paneOf(t); if(!p) return;
+  t.starting=true;
+  const origPath=t.path;
+  const mySeq=(t.loadSeq|0)+1;
+  t.loadSeq=mySeq;
   try{
-    const r=await (await fetch('/__raw?path='+encodeURIComponent(t.path)+'&lang='+LANG,
-                               {cache:'no-store'})).json();
-    if(!r.ok){ tell(TR('进不了编辑'), r.错误||TR('读不到源码')); return; }
+    let r=null;
+    try{
+      r=await (await fetch('/__raw?path='+encodeURIComponent(origPath)+'&lang='+LANG,
+                           {cache:'no-store'})).json();
+    }catch(e){
+      if(paneOf(t)===p && t.path===origPath && !t.editing && (t.loadSeq|0)===mySeq)
+        tell(TR('进不了编辑'), TR('服务没应答'));
+      return;
+    }
+    if(paneOf(t)!==p || t.path!==origPath || t.editing || (t.loadSeq|0)!==mySeq) return;
+    if(!r || !r.ok){ tell(TR('进不了编辑'), (r&&r.错误)||TR('读不到源码')); return; }
     t.raw=r.正文; t.rawAt=r.改于; t.eol=eolOf(r.正文, r.字节); t.extSeen=false; t.extGone=false;
     /* V 轮（契约 §10.2-4，复审 U-5）：手上这一份是现读的正主了，在途的那趟重载（loadMd）作废——不然它晚到的
        旧正文会在退出编辑之后把阅读页画回旧样子。代号推一格，loading 一并放下（那一趟回来认不出自己，不会去放）。 */
     t.loadSeq=(t.loadSeq|0)+1; t.loading=false;
-  }catch(e){ tell(TR('进不了编辑'), TR('服务没应答')); return; }
-  // ⌘E 走「鼠标停在第几块」；双击走双击的那一块
-  const md0=p.querySelector('.md');
-  undecorateHistory(md0);
-  const kids0=[...md0.children];
-  const hi = (opt.block!==undefined && opt.block>=0) ? opt.block
-           : (t.hover && t.hover.isConnected ? kids0.indexOf(t.hover) : -1);
-  p.querySelector('.ed').value=t.raw;
-  t.work=t.raw;
-  t.editing=true; t.touched=false; t.pendingBad=null; t.savedAt=null;
-  p.classList.add('edit'); p.classList.remove('src','fresh');
-  paintWork(t); prepEdit(t); buildToc(); buildFmtBar();
-  if(opt.fresh){
-    const md=p.querySelector('.md');
-    const h1=[...md.children].find(el=>el.tagName==='H1' && !el.hasAttribute('data-lock'));
-    unwatch(t);
-    if(![...md.children].some(el=>el.tagName==='P' && !el.dataset.chrome)){
-      const np=document.createElement('p');
-      ensureBr(np);
-      const meta=md.querySelector('.doc-meta');
-      if(meta) meta.after(np);
-      else if(h1) h1.after(np);
-      else md.appendChild(np);
+    t.editGen=(t.editGen|0)+1;
+    // 记录进入编辑前的滚动位置和当前视口内最靠中上方的锚点块，做到长文中间切编辑画面零跳动。
+    const prevScrollTop=p.scrollTop;
+    const paneRect0=p.getBoundingClientRect();
+    const viewTop=paneRect0.top+56, viewBot=paneRect0.bottom;
+    const inView0=el=>{
+      if(!el || !el.isConnected) return false;
+      const rc=el.getBoundingClientRect();
+      return rc.bottom>viewTop+4 && rc.top<viewBot-4;
+    };
+    const md0=p.querySelector('.md');
+    undecorateHistory(md0);
+    const kids0=[...md0.children];
+    // 优先双击的块；其次只在 t.hover 真在可视窗口内时采纳它；否则找视口内最靠中上方的第一块可见内容。
+    let hi=-1;
+    if(opt.block!==undefined && opt.block>=0) hi=opt.block;
+    else if(t.hover && t.hover.isConnected && inView0(t.hover)) hi=kids0.indexOf(t.hover);
+    let anchorIdx=-1, anchorRelTop=0;
+    if(hi>=0 && kids0[hi] && inView0(kids0[hi])){
+      anchorIdx=hi;
+      anchorRelTop=kids0[hi].getBoundingClientRect().top - paneRect0.top;
+    }else{
+      for(let i=0; i<kids0.length; i++){
+        const el=kids0[i];
+        if(!el || el.nodeType!==1 || el.dataset.chrome) continue;
+        if(inView0(el)){
+          anchorIdx=i;
+          anchorRelTop=el.getBoundingClientRect().top - paneRect0.top;
+          if(hi<0) hi=i;
+          break;
+        }
+      }
     }
-    t.touched=false;
-    watchEdits(t);
-    p.classList.add('fresh');
-    md.focus();
-    if(h1) caretSelect(h1); else ensureCaret(t);
-    syncPh(t);
-    syncTabTitle(t);
-  }else{
-    const kids=[...p.querySelector('.md').children];
-    const tgt = hi>=0 ? kids[hi] : null;
-    if(tgt && !tgt.hasAttribute('data-lock')){
-      if(opt.at!==undefined) caretAtOffset(tgt, opt.at); else caretEnd(tgt);
+    p.querySelector('.ed').value=t.raw;
+    t.work=t.raw;
+    t.editing=true; t.touched=false; t.pendingBad=null; t.savedAt=null; t.saveAfterCompose=false;
+    p.classList.add('edit'); p.classList.remove('src','fresh');
+    paintWork(t); prepEdit(t); buildToc(); buildFmtBar();
+    const isCur=(t.id===curTab);
+    if(opt.fresh){
+      const md=p.querySelector('.md');
+      const h1=[...md.children].find(el=>el.tagName==='H1' && !el.hasAttribute('data-lock'));
+      unwatch(t);
+      if(![...md.children].some(el=>el.tagName==='P' && !el.dataset.chrome)){
+        const np=document.createElement('p');
+        ensureBr(np);
+        const meta=md.querySelector('.doc-meta');
+        if(meta) meta.after(np);
+        else if(h1) h1.after(np);
+        else md.appendChild(np);
+      }
+      t.touched=false;
+      watchEdits(t);
+      p.classList.add('fresh');
+      if(isCur){
+        md.focus();
+        if(h1) caretSelect(h1); else ensureCaret(t);
+      }
+      syncPh(t);
+      syncTabTitle(t);
+    }else{
+      const md=p.querySelector('.md');
+      const kids=[...md.children];
+      // 补偿 .formatbar 出现（及顶部折叠历史表展开）带来的高度增量，确保长文画面原地不动。
+      const fb=p.querySelector('.formatbar');
+      let fbH=0;
+      if(fb){
+        const fcs=getComputedStyle(fb);
+        fbH=fb.offsetHeight+(parseFloat(fcs.marginTop)||0)+(parseFloat(fcs.marginBottom)||0);
+      }
+      let targetTop=prevScrollTop;
+      if(prevScrollTop>0){
+        if(anchorIdx>=0 && kids[anchorIdx]){
+          const paneRect1=p.getBoundingClientRect();
+          const nowRelTop=kids[anchorIdx].getBoundingClientRect().top - paneRect1.top;
+          targetTop=Math.max(0, p.scrollTop + (nowRelTop - anchorRelTop));
+        }else{
+          targetTop=prevScrollTop + fbH;
+        }
+      }
+      p.scrollTop=targetTop;
+      if(isCur){
+        let tgt = (hi>=0 && kids[hi] && !kids[hi].hasAttribute('data-lock') && kids[hi].tagName!=='TEXTAREA')
+                ? kids[hi] : null;
+        if(!tgt){
+          // 首选块被锁住或无效：改找当前视口内第一块可见的非锁定块，绝不甩回第 1 行。
+          const paneRect2=p.getBoundingClientRect();
+          const vt2=paneRect2.top+56, vb2=paneRect2.bottom;
+          tgt=kids.find(el=>{
+            if(!el || el.nodeType!==1 || el.dataset.chrome || el.hasAttribute('data-lock') || el.tagName==='TEXTAREA') return false;
+            const rc=el.getBoundingClientRect();
+            return rc.bottom>vt2+4 && rc.top<vb2-4;
+          }) || null;
+        }
+        md.focus({preventScroll:true});
+        if(tgt){
+          if(opt.at!==undefined) caretAtOffset(tgt, opt.at); else caretEnd(tgt);
+          p.scrollTop=targetTop;
+        }
+        // 兜底：若选区仍不在 #doc 里，才放到第一个可编辑块；并再次保护 scrollTop 不被浏览器跳屏。
+        if(!caretInDoc()) ensureCaret(t);
+        if(prevScrollTop>0) p.scrollTop=targetTop;
+      }
     }
-    // v27 的病根：进了编辑态但选区不在 #doc 里，键盘敲进去没有插入点。
-    // 这里判一次，不成立就 focus 正文、把光标放到第一个可编辑块末尾。
-    ensureCaret(t);
+    undoInit(t);
+    syncBar();
+  }finally{
+    t.starting=false;
   }
-  syncBar();
 }
 
 function endEdit(t){
   const p=paneOf(t); if(!p) return;
+  t.editGen=(t.editGen|0)+1;
   clearTimeout(t.autoT); t.autoT=null;
   clearTimeout(t.retryT); t.retryT=null;
+  clearTimeout(t._wcT); t._wcT=null;
+  undoClear(t);
   unwatch(t); hideFmt();
   const md=p.querySelector('.md');
   md.removeAttribute('contenteditable');
@@ -11158,7 +12072,7 @@ function endEdit(t){
   });
   md.querySelectorAll('a[contenteditable]').forEach(a=>a.removeAttribute('contenteditable'));   // 双链的原子壳
   p.classList.remove('edit','src','fresh');
-  t.editing=false; t.work=undefined; t.reg=null; t.touched=false;
+  t.editing=false; t.work=undefined; t.reg=null; t.touched=false; t.saveAfterCompose=false;
   t.pendingBad=null; t.stuckEls=null; t.saveErr=null; t.retryN=0; t.redraw=null; t.composeWait=0; t.again=false;
   // 冲突跟着编辑态一起了结：放弃修改以后还挂着的话，下次进编辑一进来就说有冲突、「完成」被拦（10-04 修）
   t.conflict=null;
@@ -11191,8 +12105,10 @@ function toggleSrc(){
     t.pendingBad=null; t.stuckEls=null;
     syncStatusLine(); syncNative(); syncTabDirty();
     ensureCaret(t);
+    undoInit(t);
   }else{
     hideFmt();
+    undoClear(t);
     /* 有存不进的段：先问。切过去以后这几段在源码里是「能存下来的样子」（草稿 md），可能跟眼前的排法
        不一样；切回来以源码为准、照常存——不问就切，等于把它们静默写进了文件（R 复审 P2-A）。 */
     const v=verifyDirty(t);
@@ -11224,6 +12140,7 @@ function autoKick(t){
   // 调 syncBar 才出现。syncNative 自带 lastNat 去重，敲一个字不会刷屏。
   if(t.id===curTab){ syncStatusLine(); syncNative(); }
   syncTabDirty();
+  syncDocWordCountSoon(t);
   clearTimeout(t.autoT);
   t.autoT=setTimeout(function fire(){
     t.autoT=null;
@@ -11244,6 +12161,11 @@ function flushSave(t, unload){
   if(!t || !t.editing || t.trashing) return;   // 同 autoKick
   clearTimeout(t.autoT); t.autoT=null;
   if(!dirty(t)) return;
+  if(!unload && COMPOSING){
+    t.saveAfterCompose=true;
+    return;
+  }
+  t.saveAfterCompose=false;
   saveEdit(false, {tab:t, auto:true, unload:!!unload});
 }
 function flushAll(unload){ TABS.forEach(t=>{ if(t.editing) flushSave(t, unload); }); }
@@ -11321,74 +12243,92 @@ async function saveEdit(force, opt){
     return true;
   }
 
+  const origPath=t.path, gen=t.editGen|0;
+  const stale = pathCheck => !paneOf(t) || !t.editing || (t.editGen|0)!==gen || (pathCheck!==undefined && t.path!==pathCheck);
   t.saving=true; if(t.id===curTab) syncStatusLine();
-  /* 整份是 CRLF 的文件（进编辑时按 /__raw 的「字节」认出来，见 eolOf）照 CRLF 写回（D3）：编辑器里一律是 \n，
-     发出去那一刻才换。没改的段落本来就是 CRLF，换回去正好是原字节；混合换行、孤立 \r 的照旧按 \n 写 */
-  const text=t.eol==='\r\n' ? body.replace(/\r?\n/g, '\r\n') : body;
-  /* opt.create：「保留我的」时原文件不在了（删了、改了名），在原位置按这一版新建（D4）。新建只建不盖，
-     同名的又冒出来就拒；不带「基于」，也不改名 */
-  const payload=opt.create ? {路径:t.path, 正文:text, 新建:true}
-                           : {路径:t.path, 正文:text, 基于:t.rawAt, 强制:!!force};
-  // 卸页那条路上响应可能到不了，不改名——下次正常保存再跟标题对齐。
-  if(!opt.unload && !opt.create){
-    const dest=suggestRename(t.path, firstHeading(body));
-    if(dest) payload.新路径=dest;
-  }
-  const json=JSON.stringify(payload);
-  const req={method:'POST', headers:hdrs(), body:json};
-  if(opt.unload && new Blob([json]).size < 60*1024) req.keepalive=true;
-  let r=null;
-  try{ r=await (await fetch('/__save', req)).json(); }
-  catch(e){ t.saving=false; saveFailed(t, TR('服务没应答')); return false; }
-  t.saving=false;
+  let retryForce=false, kickAgain=false, savedOk=false;
+  try{
+    /* 整份是 CRLF 的文件（进编辑时按 /__raw 的「字节」认出来，见 eolOf）照 CRLF 写回（D3）：编辑器里一律是 \n，
+       发出去那一刻才换。没改的段落本来就是 CRLF，换回去正好是原字节；混合换行、孤立 \r 的照旧按 \n 写 */
+    const text=t.eol==='\r\n' ? body.replace(/\r?\n/g, '\r\n') : body;
+    /* opt.create：「保留我的」时原文件不在了（删了、改了名），在原位置按这一版新建（D4）。新建只建不盖，
+       同名的又冒出来就拒；不带「基于」，也不改名 */
+    const payload=opt.create ? {路径:t.path, 正文:text, 新建:true}
+                             : {路径:t.path, 正文:text, 基于:t.rawAt, 强制:!!force};
+    // 卸页那条路上响应可能到不了，不改名——下次正常保存再跟标题对齐。
+    if(!opt.unload && !opt.create){
+      const dest=suggestRename(t.path, firstHeading(body));
+      if(dest) payload.新路径=dest;
+    }
+    const json=JSON.stringify(payload);
+    const req={method:'POST', headers:hdrs(), body:json};
+    if(opt.unload && new Blob([json]).size < 60*1024) req.keepalive=true;
+    let r=null;
+    try{ r=await (await fetch('/__save', req)).json(); }
+    catch(e){
+      if(!stale(origPath)) saveFailed(t, TR('服务没应答'));
+      return false;
+    }
+    if(stale(origPath)) return false;
 
-  if(!r.ok){
-    if(r.需确认){
-      t.conflict=body; t.extSeen=true;                 // 盘上已经是别处改过的那一版（C4 的提示照这个说）
-      if(auto){ showConflict(t, r.错误||''); return false; }
-      if(ask(TR('这份在外部被改过了，仍然保存吗？'),
-             (r.错误||'')+'\n'+TR('外部那一版会被你这一版覆盖，覆盖前会先留档。'),
-             TR('仍然保存'), TR('取消'), true)){
-        t.loadSeq=(t.loadSeq|0)+1; t.loading=false;      // 点了就算数：在途的「改用对方的」回来认不出这一趟、作废（同「保留我的」）
-        return saveEdit(true, {tab:t});
+    if(!r.ok){
+      if(r.需确认){
+        t.conflict=body; t.extSeen=true;                 // 盘上已经是别处改过的那一版（C4 的提示照这个说）
+        if(auto){ showConflict(t, r.错误||''); return false; }
+        if(ask(TR('这份在外部被改过了，仍然保存吗？'),
+               (r.错误||'')+'\n'+TR('外部那一版会被你这一版覆盖，覆盖前会先留档。'),
+               TR('仍然保存'), TR('取消'), true)){
+          t.loadSeq=(t.loadSeq|0)+1; t.loading=false;    // 点了就算数：在途的「改用对方的」回来认不出这一趟、作废
+          retryForce=true;
+          return false;
+        }
+        // 手动保存遇冲突点「取消」：保留 t.conflict 并同步横幅与胶囊，绝不出现状态自相矛盾
+        t.conflictWhy=r.错误||t.conflictWhy||'';
+        syncConflict();
+        return false;
       }
-      // 手动这条路上按了「取消」＝不存了，冲突就此揭过，别让 pill 和「完成」一直卡着
-      t.conflict=null;
-      if(t.id===curTab) syncStatusLine();
-      syncTabDirty();
+      /* 「保留我的」写不上去，而且再试也不会好（D4）：文件不在了（删了、改了名）、读不了（被写坏了），
+         或者在原位置新建也没成。不进自动重试，交给 keepMine 当场说清楚怎么办；字一直在编辑区里 */
+      if(opt.keep && (opt.create || r.代码==='gone' || r.代码==='io')){
+        t.keepFail={code:r.代码||'', msg:r.错误||'', create:!!opt.create};
+        if(!opt.create && r.代码==='gone') t.extGone=true;
+        return false;
+      }
+      saveFailed(t, r.错误||TR('写失败'));
       return false;
     }
-    /* 「保留我的」写不上去，而且再试也不会好（D4）：文件不在了（删了、改了名）、读不了（被写坏了），
-       或者在原位置新建也没成。不进自动重试，交给 keepMine 当场说清楚怎么办；字一直在编辑区里 */
-    if(opt.keep && (opt.create || r.代码==='gone' || r.代码==='io')){
-      t.keepFail={code:r.代码||'', msg:r.错误||'', create:!!opt.create};
-      if(!opt.create && r.代码==='gone') t.extGone=true;   // 原来的文件不在了（删了、改了名）：之后的提示照这个说（审查 P3-1）
-      paintTab(t);
-      return false;
+    t.raw=body; t.conflict=null; t.extSeen=false; t.extGone=false; saveOk(t);   // 盘上就是这一版了
+    t.loadSeq=(t.loadSeq|0)+1; t.loading=false;          // V 轮：存好了，在途的旧重载一律作废（同 startEdit）
+    // 存的这一会儿又动过（停笔计时又挂上了）、块源码框里还有没落的字：还不算存完，壳退出照样拦
+    t.touched=!!(t.autoT || t.again) || srcBlkPending(t);
+    syncConflict();
+    t.savedAt=hhmm(); t.lastArchive=r.留档||'';
+    if(r.路径 && r.路径!==t.path) applyRenamedPath(t, r.路径);
+    else if(t.id===curTab) syncTabTitle(t);
+    // 留档只在手动 ⌘S 之后报一句；自动保存不吭声，状态字里只有「已保存 HH:MM」
+    if(!auto && r.留档 && t.id===curTab){
+      flash(TR('已保存 · 留档 {name}',{name:r.留档}));
     }
-    saveFailed(t, r.错误||TR('写失败'));
-    return false;
+    // 存完文件的 mtime 变了，下一次的「基于」得跟着换，不然会被当成外部改动；
+    // t.saving 在 refreshRawAt 完成后才释放，避免释放过早引发双写假冲突。
+    const savedPath=t.path;
+    if(r.改于) t.rawAt=r.改于; else await refreshRawAt(t);
+    if(stale(savedPath)) return true;
+    drawDocMeta(t);
+    queueRedraw(t, redraw);
+    if(t.again){ t.again=false; kickAgain=true; }
+    savedOk=true;
+  }finally{
+    t.saving=false;
+    if(!stale()) paintTab(t);
   }
-  t.raw=body; t.conflict=null; t.extSeen=false; t.extGone=false; saveOk(t);   // 盘上就是这一版了
-  t.loadSeq=(t.loadSeq|0)+1; t.loading=false;          // V 轮：存好了，在途的旧重载一律作废（同 startEdit）
-  // 存的这一会儿又动过（停笔计时又挂上了）、块源码框里还有没落的字：还不算存完，壳退出照样拦
-  t.touched=!!(t.autoT || t.again) || srcBlkPending(t);
-  syncConflict();
-  t.savedAt=hhmm(); t.lastArchive=r.留档||'';
-  if(r.路径 && r.路径!==t.path) applyRenamedPath(t, r.路径);
-  else if(t.id===curTab) syncTabTitle(t);
-  // 留档只在手动 ⌘S 之后报一句；自动保存不吭声，状态字里只有「已保存 HH:MM」
-  if(!auto && r.留档 && t.id===curTab){
-    flash(TR('已保存 · 留档 {name}',{name:r.留档}));
+  if(retryForce) return saveEdit(true, {tab:t});
+  if(savedOk){
+    if(kickAgain && !stale()) autoKick(t);
+    if(refused) srcBlkRefuse(t, refused);
+    return true;
   }
-  // 存完文件的 mtime 变了，下一次的「基于」得跟着换，不然会被当成外部改动
-  if(r.改于) t.rawAt=r.改于; else await refreshRawAt(t);
-  drawDocMeta(t);
-  queueRedraw(t, redraw);
-  paintTab(t);                                         // 后台标签的胶囊别停在「正在保存…」，标签上的脏点当场收（A1 ④、C4）
-  if(t.again){ t.again=false; autoKick(t); }
-  if(refused) srcBlkRefuse(t, refused);
-  return true;
+  return false;
 }
 /* 一篇的胶囊、标签脏点照实刷：当前标签连同状态行和壳的脏标一起，后台标签只刷它自己窗格里的胶囊 */
 function paintTab(t){
@@ -11493,8 +12433,9 @@ async function fetchRawAt(path){
   }catch(e){ return ''; }
 }
 async function refreshRawAt(t){
-  const at=await fetchRawAt(t.path);
-  if(at) t.rawAt=at;
+  const path=t.path, gen=t.editGen|0;
+  const at=await fetchRawAt(path);
+  if(at && paneOf(t) && t.path===path && (t.editGen|0)===gen) t.rawAt=at;
 }
 
 /* 冲突横幅：保留我的（强制覆盖，服务端覆盖前先留档）／ 改用对方的（丢掉这次改动）
@@ -11546,7 +12487,7 @@ function docSpot(t){
   const kids=[...md.children].filter(el=>el.nodeType===1 && !el.dataset.chrome && el.tagName!=='TEXTAREA');
   const i=kids.indexOf(n); if(i<0) return null;
   let off=0;
-  try{ const pre=r.cloneRange(); pre.selectNodeContents(n); pre.setEnd(r.startContainer, r.startOffset); off=pre.toString().length; }
+  try{ off=pointToAtomicOffset(n, r.startContainer, r.startOffset); }
   catch(e){}
   return {i, off};
 }
@@ -11658,6 +12599,7 @@ $('#takeTheirs').onclick=async()=>{
     t.loadSeq=(t.loadSeq|0)+1; t.loading=false;        // V 轮：改用对方的＝现读的正主，在途的旧重载作废
     saveOk(t); t.redraw=null; t.pendingBad=null; t.stuckEls=null;   // 之前没存上的那几次、等着重画的块、存不进的块都作废
     paintWork(t); prepEdit(t);
+    if(p.classList.contains('src')) undoClear(t); else undoInit(t);
     if(cur){                                            // 不是当前标签：焦点、选区一概不动，大纲和状态行切回来时会重画
       if(p.classList.contains('src')){                  // 源码模式不走 ensureCaret：它认 .md，会把选区拽进藏着的正文，打字哪儿都不进
         const k=Math.min(at, ta.value.length);
@@ -11724,32 +12666,35 @@ function verifyDirty(t){
   });
   return out;
 }
-/* 动过的块再洗一遍白（同 watchEdits 里改完那一帧）。光标记下来、洗完放回去；组字时不动。 */
+/* 动过的块再洗一遍白（同 watchEdits 里改完那一帧）。光标记下来、洗完放回去；组字时不动。
+   同时扫描 md 直接子级的非空裸文本节点并 wrapStray，防止全选删光后 IME 打字遗漏裸文本导致丢字。 */
 function tidyDirty(t){
   const p=paneOf(t); if(!p || COMPOSING) return;
   const md=p.querySelector('.md');
+  const stray=[...md.childNodes].filter(n=>n.nodeType===3 && tidyTxt(n.nodeValue).trim());
   const list=[...md.children].filter(el=>el.nodeType===1 && el.dataset.dirty && !el.hasAttribute('data-lock')
                                       && el.tagName!=='TEXTAREA' && !el.dataset.chrome);
-  if(!list.length) return;
+  if(!list.length && !stray.length) return;
   unwatch(t);
   const before=md.innerHTML, keep=saveSel(md);
+  if(stray.length) wrapStray(md, stray);
   list.forEach(b=>{ if(b.isConnected) cleanBlock(b); });
-  dropIdleShells(list);
+  const allDirty=[...md.children].filter(el=>el.nodeType===1 && el.dataset.dirty && !el.hasAttribute('data-lock')
+                                         && el.tagName!=='TEXTAREA' && !el.dataset.chrome);
+  dropIdleShells(allDirty);
   if(md.innerHTML!==before) restoreSel(md, keep);
   watchEdits(t);
 }
-/* 存盘前：空的行内壳（只剩光标位 <br> 的 <strong>／<em>／<del>／<code>——加粗项开头、项末回车造出来的），
-   光标已经不在它那一项（那一段）里了就拆掉。光标还在的时候 cleanBlock 留着它，接着打的字照旧是粗的；
-   光标走了它就什么用都没有：空的加粗写不进文件，留着的话屏幕上是「粗的空项」、文件里是普通空项，
-   存完对不上（K 轮随机会话种子 320，F 轮起就有）。 */
+/* 存盘前：空的行内壳（只剩光标位 <br> 的 <strong>／<em>／<del>／<code>／普通 <a>——加粗或链接删空造出来的），
+   光标已经不在它那一项（那一段）里了就拆掉。 */
 function dropIdleShells(list){
   const s=getSelection();
   const ends=s && s.rangeCount ? [s.anchorNode, s.focusNode] : [];
   list.forEach(b=>{
     if(!b.isConnected) return;
-    b.querySelectorAll('strong,em,del,code').forEach(n=>{
+    b.querySelectorAll('strong,em,del,code,a:not([data-wl])').forEach(n=>{
       if(!b.contains(n) || n.closest('pre')) return;
-      if(![...n.childNodes].every(c=>c.nodeType===1 && c.tagName==='BR')) return;   // 只认光标位 <br>，有字（哪怕是空格）的不碰
+      if(![...n.childNodes].every(c=>c.nodeType===1 && c.tagName==='BR')) return;   // 只认光标位 <br> 或全空，有字（哪怕是空格）的不碰
       const host=n.parentElement && n.parentElement.closest('li,p,td,th,h1,h2,h3,h4,h5,h6,blockquote') || b;
       if(ends.some(x=>x && host.contains(x))) return;     // 光标还在这一项里：留着
       unwrapKeep(n);
@@ -11867,7 +12812,7 @@ function setTree(t){
   items=docs.map(docItem);
   HM_TREES=null;                                  // 换了表，开始页文件夹卡的树重建
   prepItems(); syncNotePv(); prunePins(); pruneHomeOpen();
-  buildNav(); render();
+  render({quiet:true});
   syncScanChip();
   /* 笔记本列表刚到（solo 窗口、首屏 /__tree 比 /__status 快）：
      标签的色点、云上那一枚、文档头的路径芯片都得补画一次。 */
@@ -11878,6 +12823,7 @@ function setTree(t){
   TABS.forEach(t=>{
     const k=kindOfTab(t);
     if(!isPageKind(k)) return;
+    if(t.id!==curTab){ t.hdirty=true; return; }
     /* 已经画过的首页悄悄重画：滚动、选中、焦点都留着，不再放淡入；
        选中的文件夹没了 homeFix 退到上级。头一次画（空库刚有了文件）照常淡入。 */
     const p=paneOf(t);
@@ -11896,7 +12842,7 @@ function setTree(t){
     if(!moved) for(const [p, m] of nowM){ if(prevMtime.get(p)!==m){ moved=true; break; } }
     if(moved) REL_LINKS.forEach((_, p)=>{
       if(nowM.has(p)) REL_STALE.add(p);
-      else { REL_LINKS.delete(p); REL_STALE.delete(p); }
+      else { REL_LINKS.delete(p); REL_STALE.delete(p); REL_LVER.delete(p); }
     });
   }
   /* 树换了一版：关联面板画的正是这张表，开着就得跟着重算。 */
@@ -11941,7 +12887,11 @@ function passes(i){
 }
 
 function saveFilters(){
-  ST.f={dir:fDir, sub:fSub, recent:fRecent, notes:fNotes, kind:fKind};
+  const next={dir:fDir, sub:fSub, recent:fRecent, notes:fNotes, kind:fKind};
+  const prev=ST.f;
+  if(prev && prev.dir===next.dir && prev.sub===next.sub
+     && !!prev.recent===!!next.recent && !!prev.notes===!!next.notes && prev.kind===next.kind) return;
+  ST.f=next;
   saveST();
 }
 function loadFilters(){
@@ -11953,9 +12903,18 @@ function loadFilters(){
 }
 
 /* ── 边栏：随手记 ｜ 最近 ｜ 文件夹 ｜ 设置 ──
-   文件夹图标一律中性灰，18 色调色板撤了。 */
+   文件夹图标一律中性灰，18 色调色板撤了。已下线隐藏时直接跳过 DOM 拼接与事件绑定。 */
 let navSig='';
+function sideHidden(){
+  const s=$('#side');
+  return !s || getComputedStyle(s).display==='none';
+}
+function outHidden(){
+  const o=$('#out');
+  return !o || o.hidden || getComputedStyle(o).display==='none';
+}
 function buildNav(){
+  if(sideHidden()) return;
   const nn=$('#navNotes'); if(nn) nn.classList.toggle('on', fNotes);
   const nr=$('#navRecent'); if(nr) nr.classList.toggle('on', fRecent && !fNotes && fDir===null && !kw);
   const cn=$('#ctNotes'); if(cn) cn.textContent=(TREE&&TREE.随手记||[]).length||'';
@@ -12007,8 +12966,8 @@ function goHome(notes){
   buildNav(); render();
 }
 function openNotesFolder(){
-  // 跟 newNote() 用同一条解析：聚焦哪一本就开哪一本的随手记
-  const f=noteDirOf(NB.multi ? (NB.cur||NB.default) : '');
+  // 跟 newNote() 用同一条解析：多本模式下跟随当前选中的笔记本（或默认本）
+  const f=noteDirOf(noteTarget());
   if(showInHome(f)) return;
   navigate(makeEntry('folder', {folder:f, title:f.split('/').pop(), path:f+'/'}));
 }
@@ -12219,7 +13178,8 @@ function serpScope(){
   const at=active();
   return (at && kindOfTab(at)==='search' && at.nbs) ? at.nbs : NB.cur;
 }
-function render(){
+function render(opt){
+  const quiet=!!(opt && opt.quiet);
   const ts=terms(), searching=ts.length>0;
   document.body.classList.toggle('searching', searching);
   if(searching) ftKick(serpScope());
@@ -12231,14 +13191,34 @@ function render(){
   hits = searching ? list : [];
   listNow=[]; selSet.clear();
 
+  // #out 已下线永久隐藏：跳过繁重 HTML 拼接与 wireRows，只维护轻量纯数据（hits / listNow / selSeq）。
+  if(outHidden()){
+    if(searching){
+      list.sort((a,b)=> score(b,ts)-score(a,ts) || (b.修改时间||0)-(a.修改时间||0));
+      hits=list;
+      listNow=list.slice(0, PAGE);
+    }else if(list.length){
+      listNow=list.slice().sort(byRecent).slice(0, PAGE);
+    }
+    if(selSeq>=listNow.length) selSeq=-1;
+    if(!quiet){ saveFilters(); pushState(); }
+    const at=active();
+    if(at && kindOfTab(at)==='search') paintSerp(at);
+    return;
+  }
+
   if(!list.length){
     const empty = (searching || fNotes) ? '' : (fKind==='html' ? TR('没有 HTML 文件') : fKind==='md' ? TR('没有 Markdown 文件') : '');
     $('#out').innerHTML = empty ? `<div class="kindempty">${empty}</div>` : '';
-    selSeq=-1; saveFilters(); pushState(); return;
+    selSeq=-1;
+    if(!quiet){ saveFilters(); pushState(); }
+    return;
   }
 
+  const idxMap=new Map();
+  items.forEach((x,k)=>idxMap.set(x,k));
   const cell=(i,tt)=>{ listNow.push(i); const seq=listNow.length-1;
-    return rowHtml(i, items.indexOf(i), tt, seq, kind); };
+    return rowHtml(i, idxMap.get(i), tt, seq, kind); };
   const sec=(title,arr,attr)=>
     `<div class="${glab}"${attr||''}>${esc(title)}</div>` + arr.map(i=>cell(i)).join('');
 
@@ -12269,8 +13249,7 @@ function render(){
   $$('#out [data-gs]').forEach(el=>el.onclick=()=>gotoDir(fDir, el.dataset.gs));
   if(selSeq>=listNow.length) selSeq=-1;
   paintSel();
-  saveFilters();
-  pushState();
+  if(!quiet){ saveFilters(); pushState(); }
   const at=active();
   if(at && kindOfTab(at)==='search') paintSerp(at);
 }
@@ -12429,6 +13408,7 @@ async function quickLook(i){
   closeUserPop();
   qlItem=i; qlOn=true;
   $('#qlwrap').classList.add('on');
+  pushNativeState();
   $('#qlt').textContent=i.标题||'';
   const b=$('#qlb'); b.innerHTML='';
   try{
@@ -12442,7 +13422,7 @@ async function quickLook(i){
     b.innerHTML=`<div class="md"><p>${esc(i.路径)}</p></div>`;
   }catch(e){ b.innerHTML=''; }
 }
-function closeQL(){ qlOn=false; $('#qlwrap').classList.remove('on'); }
+function closeQL(){ qlOn=false; $('#qlwrap').classList.remove('on'); pushNativeState(); }
 
 /* ── 搜索词：5.4.1 起只有 ⌘K 面板这一个入口，页面里没有别的输入框要同步 ── */
 function setKw(v){
@@ -12549,13 +13529,14 @@ function openQuick(seed, opt){
   ckScope=NB.cur;
   $('#cmdkWrap').classList.add('on');
   const el=$('#ck'); el.value=seed||''; ckSel=0; ckRender();
+  pushNativeState();
   setTimeout(()=>{
     el.focus();
     if(seed && !opt.select) el.setSelectionRange(seed.length, seed.length);
     else el.select();
   }, 0);
 }
-function closeQuick(){ $('#cmdkWrap').classList.remove('on'); }
+function closeQuick(){ $('#cmdkWrap').classList.remove('on'); pushNativeState(); }
 const quickOn = () => $('#cmdkWrap').classList.contains('on');
 function ckNotes(q){
   q=String(q||'').trim().toLowerCase();
@@ -12712,11 +13693,12 @@ $('#ckEsc').onclick=closeQuick;
    主题走 PREF.theme + applyPref()（applyPref 里会 post 一条 theme 给壳，别绕过它）。
    字体、行高沿用设置页那三档；字号 15–21 实时；宽度三个预设。 */
 const POP_THEMES=[['auto',TR('跟随系统')],['light',TR('浅色')],['dark',TR('深色')]];
-const POP_FONTS=[['f-sans',TR('系统')],['f-serif',TR('宋体')],['f-mono',TR('等宽')],
+const POP_ACCENTS=[['purple',TR('雾紫')],['green',TR('苔绿')],['blue',TR('晴蓝')]];
+const POP_FONTS=[['f-sans',TR('系统黑体')],['f-serif',TR('宋体')],['f-mono',TR('等宽')],
                  ['f-hk',TR('苹方-港')],['f-ming',TR('新细明体')]];
 const POP_FW=[[100,TR('极细')],[200,TR('纤细')],[300,TR('细')],
               [400,TR('标准')],[500,TR('中黑')],[600,TR('中粗')]];
-const POP_WIDTHS=[[620,TR('紧凑')],[690,TR('舒适')],[820,TR('宽阔')]];
+const POP_WIDTHS=[[620,TR('窄')],[690,TR('标准##栏宽')],[820,TR('宽')]];
 function popSeg(k, arr, cur, cls){
   return `<div class="filters${cls?' '+cls:''}" role="group">` + arr.map(x=>{
     const on = String(cur)===String(x[0]);
@@ -12726,15 +13708,19 @@ function popSeg(k, arr, cur, cls){
 }
 function drawType(){
   const box=$('#typeWrap'); if(!box) return;
+  const accents=POP_ACCENTS.map(([v,lbl])=>{
+    const on=PREF.accent===v;
+    return `<button type="button" class="pop-ac${on?' on':''}" data-pk="accent" data-v="${v}" title="${esc(lbl)}" aria-label="${esc(lbl)}" aria-pressed="${on?'true':'false'}"></button>`;
+  }).join('');
   box.innerHTML=`<div class="pop-title">${esc(TR('阅读与外观'))}</div>
-    <div class="setting"><label>${esc(TR('主题'))}</label>${popSeg('theme', POP_THEMES, PREF.theme)}</div>
+    <div class="setting"><div class="setting-head"><label>${esc(TR('主题'))}</label><div class="pop-accents" role="group" aria-label="${esc(TR('主题色'))}">${accents}</div></div>${popSeg('theme', POP_THEMES, PREF.theme)}</div>
     <div class="setting"><label>${esc(TR('字体'))}</label>${popSeg('font', POP_FONTS, PREF.font, 'wrap')}
       ${mingMissing() ? `<p class="pop-hint">${esc(TR('未安装新细明体，暂以宋體-繁代替'))}</p>` : ''}</div>
     ${PREF.font==='f-hk' ? `<div class="setting"><label>${esc(TR('字重'))}</label>${popSeg('fw', POP_FW, PREF.fw, 'fw')}</div>` : ''}
     <div class="setting"><label for="popFs">${esc(TR('正文字号'))} <span class="v num" id="popVfs">${PREF.fs}</span></label>
       <input id="popFs" type="range" min="15" max="21" step="1" value="${PREF.fs}"></div>
-    <div class="setting"><label>${esc(TR('正文宽度'))}</label>${popSeg('w', POP_WIDTHS, PREF.w)}</div>
-    <div class="setting"><label for="popLh">${esc(TR('行高'))} <span class="v num" id="popVlh">${(PREF.lh/100).toFixed(2)}</span></label>
+    <div class="setting"><label>${esc(TR('栏宽'))}</label>${popSeg('w', POP_WIDTHS, PREF.w)}</div>
+    <div class="setting"><label for="popLh">${esc(TR('行距'))} <span class="v num" id="popVlh">${(PREF.lh/100).toFixed(2)}</span></label>
       <input id="popLh" type="range" min="160" max="200" step="5" value="${PREF.lh}"></div>
     <div class="setting"><button type="button" class="dt-btn" data-pk="focus">${icon('focus',14)} ${esc(FOCUS?TR('退出专注阅读'):TR('专注阅读'))}</button></div>`;
   box.querySelector('#popFs').oninput=e=>setPref('fs', +e.target.value);
@@ -12752,6 +13738,7 @@ function openType(){
   document.body.classList.add('type-on');
   placeType();
   syncPrefControls();
+  pushNativeState();
 }
 function placeType(){
   const box=$('#typeWrap'); if(!box || !box.classList.contains('on')) return;
@@ -12768,6 +13755,7 @@ function placeType(){
 function closeType(){
   $('#typeWrap').classList.remove('on');
   document.body.classList.remove('type-on');
+  pushNativeState();
 }
 const typeOn = () => $('#typeWrap').classList.contains('on');
 $('#typeWrap').addEventListener('click', e=>{
@@ -12825,7 +13813,7 @@ function maybeSlash(t){
   const r=s.getRangeAt(0);
   const pre=r.cloneRange();
   pre.selectNodeContents(blk); pre.setEnd(r.endContainer, r.endOffset);
-  if(tidyTxt(pre.toString())!=='/') return hideSlash();
+  if(tidyTxt(pre.toString())!=='/' || tidyTxt(blk.textContent)!=='/' || blk.querySelector('img')) return hideSlash();
   slashBlk=blk; slashI=0;
   const box=$('#slash');
   const rc=r.getBoundingClientRect();
@@ -12842,10 +13830,13 @@ function applySlash(id){
   const t=active();
   const blk=slashBlk || (t && curBlock(t));
   hideSlash();
-  if(!t || !t.editing || !blk || !blk.isConnected) return;
+  const p=t && paneOf(t);
+  if(!t || !t.editing || !p || !blk || !blk.isConnected || !p.contains(blk)) return;
+  undoPush(t, false);
   retype(t, blk, id||SLASH[slashI].id, '');
   t.touched=true;
   autoKick(t);
+  undoPush(t, true);
 }
 
 /* ── 新建随手记 ─────────────────────────
@@ -12887,14 +13878,7 @@ function takenPaths(){
   return s;
 }
 function firstHeading(src){
-  let skip=String(src||'');
-  if(skip.startsWith('---')){
-    const e=skip.indexOf('\n---',3);
-    if(e!==-1){
-      const cut=skip.indexOf('\n', e+1)+1;
-      if(cut>0) skip=skip.slice(cut);
-    }
-  }
+  const skip=splitFrontmatter(src).body;
   let fence=false;
   for(const ln of skip.split('\n').slice(0,400)){
     const s=ln.trim();
@@ -13000,7 +13984,11 @@ function setCurNb(name){
   syncHomeDot();
   ftKick(v);                                  // 搜索的默认范围跟着走
   const at=active();
-  TABS.forEach(t=>{ if(isPageKind(kindOfTab(t))) paintPage(t, {quiet:t!==at}); });
+  TABS.forEach(t=>{
+    if(!isPageKind(kindOfTab(t))) return;
+    if(t===at) paintPage(t, {quiet:false});
+    else t.hdirty=true;
+  });
   pushState();
 }
 /* 弹一列笔记本让人选。壳里是真的 NSMenu，浏览器里是同款面板（都走 popMenu）。
@@ -13204,7 +14192,7 @@ function openCfg(){
   cfgReturnFocus=document.activeElement;
   closeUserPop(); $('#cfgWrap').classList.add('on');
   $('#cfgBody').innerHTML='<p class="hint" role="status">'+esc(TR('正在载入设置…'))+'</p>';
-  $('#cfgClose').focus(); loadCfg();
+  $('#cfgClose').focus(); loadCfg(); pushNativeState();
 }
 function closeCfg(){
   // Commit an unfinished chip before checking dirtiness or clearing its form.
@@ -13215,10 +14203,12 @@ function closeCfg(){
     return;
   }
   cfgLoadVersion++;
+  nbPalOpen='';
   CFG=null; CFG_FORM=null; CFG_BASE='';
   $('#viewCfg').classList.remove('dirty');
   $('#cfgWrap').classList.remove('on');
   if(cfgReturnFocus && cfgReturnFocus.isConnected) cfgReturnFocus.focus();
+  pushNativeState();
 }
 const cfgOn = () => $('#cfgWrap').classList.contains('on');
 
@@ -13409,7 +14399,11 @@ function panelReading(){
     </div></div>
 
     <div class="frow"><span class="flab">${esc(TR('行距'))}</span><div class="fctl">
-      ${seg('lh',[[160,esc(TR('紧凑'))+' 1.6'],[180,esc(TR('舒适'))+' 1.8'],[200,esc(TR('宽松'))+' 2.0']])}</div></div>
+      <div class="srow">
+        <input type="range" id="cfgLh" min="160" max="200" step="5" value="${PREF.lh}" aria-label="${esc(TR('行距'))}">
+        <span class="val num" id="cfgLhV">${(PREF.lh/100).toFixed(2)}</span></div>
+      <div class="lh-presets">${seg('lh',[[160,esc(TR('紧凑'))+' 1.6'],[180,esc(TR('舒适'))+' 1.8'],[200,esc(TR('宽松'))+' 2.0']])}</div>
+    </div></div>
 
     <div class="frow"><span class="flab">${esc(TR('栏宽'))}</span><div class="fctl">
       ${seg('w',[[620,esc(TR('窄'))+' 620'],[690,esc(TR('标准##栏宽'))+' 690'],[820,esc(TR('宽'))+' 820']])}</div></div>
@@ -13420,12 +14414,6 @@ function panelReading(){
       <span class="txt">${esc(TR('打开文档时默认显示大纲'))}</span>
       <button type="button" class="sw" id="cfgToc" role="switch" aria-checked="false"
         aria-label="${esc(TR('打开文档时默认显示大纲'))}"></button>
-    </div></div></div>
-
-    <div class="frow"><span class="flab">${esc(TR('开始页'))}</span><div class="fctl"><div class="swrow">
-      <span class="txt">${esc(TR('开始页显示文件夹入口'))}</span>
-      <button type="button" class="sw" id="cfgChips" role="switch" aria-checked="false"
-        aria-label="${esc(TR('开始页显示文件夹入口'))}"></button>
     </div></div></div>
     </div>
 
@@ -13980,6 +14968,7 @@ function wireCfg(tab){
     $$('#cfgBody [data-ac]').forEach(b=>b.onclick=()=>setPref('accent', b.dataset.ac));
     $$('#cfgBody [data-fc]').forEach(b=>b.onclick=()=>setPref('font', b.dataset.fc));
     const fs=$('#cfgFs'); if(fs) fs.oninput=e=>setPref('fs', +e.target.value);
+    const lh=$('#cfgLh'); if(lh) lh.oninput=e=>setPref('lh', +e.target.value);
     $$('#cfgBody .seg[data-k] button').forEach(b=>b.onclick=()=>{
       const k=b.parentElement.dataset.k;
       if(k==='lang'){ setLang(b.dataset.v); return; }   // 语言的值不是数字，也不即时生效
@@ -13990,8 +14979,6 @@ function wireCfg(tab){
        翻的是显示端那个值（`大纲此刻在不在`），所以关联开着时点一下必定把大纲请回来。 */
     if(tc) tc.onclick=()=>{ ST.toc = !(ST.toc!==false && !REL_ON); if(ST.toc) ST.rel=false;
       saveST(); syncRel(); syncPrefControls(); };
-    const cq=$('#cfgChips');
-    if(cq) cq.onclick=()=>setChipsOpen(!chipsOpen());
     const rb=$('#rstPref');
     if(rb) rb.onclick=()=>{ RESETTABLE.forEach(k=>PREF[k]=DEF_PREF[k]); savePref(); applyPref(); };
     // 有没有新细明体不影响这一页画出来，问回来了再决定那句提示露不露。
@@ -14063,14 +15050,6 @@ function wireNotebooks(){
     }
     CFG_NB=v; nbPalOpen=''; await loadCfg();
   });
-  // 点别处收掉色盘
-  if(nbPalOpen){
-    setTimeout(()=>{
-      const off=ev=>{ if(!ev.target.closest || !ev.target.closest('.nbpal,.nbsw')){
-        nbPalOpen=''; document.removeEventListener('click', off, true); renderCfg(); } };
-      document.addEventListener('click', off, true);
-    }, 0);
-  }
 }
 async function nbRowAction(act, id, el){
   const n=NB.byId(id); if(!n) return;
@@ -14299,11 +15278,26 @@ async function saveCfg(){
 }
 
 /* 重扫＝让服务把全库正文重新同步一遍。v17 起是 POST，要带口令。 */
-async function doRescan(){
+const PULSE_SYNC_KEY = 'amn-pulse-sync';
+function writePulseSync(fp, stage){
+  try{
+    localStorage.setItem(PULSE_SYNC_KEY, JSON.stringify({fp:fp||'', ts:Date.now(), stage:stage||'done'}));
+  }catch(e){}
+}
+function readPulseSync(){
+  try{
+    const raw=localStorage.getItem(PULSE_SYNC_KEY);
+    if(!raw) return null;
+    const o=JSON.parse(raw);
+    return (o && typeof o==='object') ? o : null;
+  }catch(e){ return null; }
+}
+async function doRescan(fpHint){
   busy=true; setState('scan');
   try{
     setTree(await (await fetch('/__rescan',{method:'POST', headers:hdrs(),
       body:'{}', cache:'no-store'})).json());
+    writePulseSync(fpHint!==undefined ? fpHint : lastFp, 'done');
   }catch(e){}
   finally { busy=false; syncStatus(); }
 }
@@ -14353,11 +15347,13 @@ function scanChipText(){
   return TR('就绪 · {n} 篇',{n:items.length});
 }
 function syncScanChip(){
+  const isBusy = SRV_STATE==='scan', isOff = SRV_STATE==='off';
+  const txt = scanChipText();
   $$('[data-scan]').forEach(el=>{
-    el.classList.toggle('scan-busy', SRV_STATE==='scan');
-    el.classList.toggle('scan-off', SRV_STATE==='off');
+    if(el.classList.contains('scan-busy')!==isBusy) el.classList.toggle('scan-busy', isBusy);
+    if(el.classList.contains('scan-off')!==isOff) el.classList.toggle('scan-off', isOff);
     const t=el.querySelector('.tx');
-    if(t) t.textContent=scanChipText();
+    if(t && t.textContent!==txt) t.textContent=txt;
   });
 }
 
@@ -14408,7 +15404,8 @@ async function syncStatus(){
   }catch(e){ setState('off', TR('服务没起')); }
 }
 
-/* /__pulse 的消费逻辑原样保留：整串当指纹，变了就重扫。 */
+/* /__pulse 的消费逻辑原样保留：整串当指纹，变了就重扫；多窗口通过 localStorage 协同防踩踏。 */
+let _needTreeReload=false;
 async function pulse(){
   if(polling) return; polling=true;
   try{
@@ -14416,12 +15413,56 @@ async function pulse(){
     const fp=JSON.stringify(await r.json());
     if(lastFp===null){ lastFp=fp; return; }
     if(fp!==lastFp){
-      lastFp=fp;
-      await doRescan();
+      // 若同源另一窗口刚为同一指纹发起或完成了重扫，协同防并发踩踏：
+      // 对方已 done 则同步 lastFp 并拉树；对方仍在 start 则仅暂跳过本次重扫而不提前锁死 lastFp，
+      // 防止对方中途崩溃/关窗后本窗永远不补扫。
+      const peer=readPulseSync();
+      if(peer && peer.fp===fp && (Date.now()-(peer.ts||0))<4000){
+        if(peer.stage==='done'){
+          lastFp=fp;
+          _needTreeReload=false;
+          await loadTree();
+        }
+      }else{
+        lastFp=fp;
+        writePulseSync(fp, 'start');
+        await doRescan(fp);
+      }
       const nd=$('#live'); if(nd){ nd.classList.add('hit'); setTimeout(()=>nd.classList.remove('hit'),1600); }
     }
   }catch(e){}
   finally{ polling=false; }
+}
+addEventListener('storage', e=>{
+  if(e.key!==PULSE_SYNC_KEY || !e.newValue) return;
+  let msg=null;
+  try{ msg=JSON.parse(e.newValue); }catch(err){ return; }
+  if(!msg || typeof msg!=='object') return;
+  if(msg.stage==='done'){
+    if(msg.fp) lastFp=msg.fp;
+    if(LIVE && !SOLO){
+      if(document.hidden) _needTreeReload=true;
+      else{ _needTreeReload=false; loadTree(); }
+    }
+  }
+});
+const POLL_ACTIVE_MS = 3000, POLL_BLUR_MS = 12000;
+let tickTimer=null;
+function pollDelay(){
+  if(document.hidden) return 0;
+  return document.hasFocus() ? POLL_ACTIVE_MS : POLL_BLUR_MS;
+}
+function scheduleTick(){
+  clearTimeout(tickTimer); tickTimer=null;
+  if(!LIVE || SOLO || document.hidden) return;
+  const ms=pollDelay();
+  if(ms>0) tickTimer=setTimeout(runTick, ms);
+}
+function runTick(){
+  tickTimer=null;
+  if(!LIVE || SOLO || document.hidden) return;
+  tick();
+  scheduleTick();
 }
 function tick(){
   /* 上一次该整页重来、卡在「有一份没存住」上：等到一个编辑态都不剩了，悄悄补上。
@@ -14429,7 +15470,7 @@ function tick(){
   if(nbHold && !TABS.some(t=>t.editing)){ const o=nbHold; nbHold=null; reloadForNb(o); return; }
   pulse(); syncStatus();
 }
-$('#retry').onclick=()=>{ setState('scan'); tick(); };
+$('#retry').onclick=()=>{ setState('scan'); tick(); scheduleTick(); };
 
 /* ── 边栏分隔条 ═══════════════════════════ */
 function dragSplit(el, get, set, lo, hi){
@@ -14493,16 +15534,32 @@ addEventListener('pointerdown', e=>{
   }
   if(typeOn() && !e.target.closest('#typeWrap') && !e.target.closest('[data-dt="more"]')) closeType();
   if(userPopOn() && !e.target.closest('#userPop') && !e.target.closest('#userChip')) closeUserPop();
+  if(nbPalOpen && !e.target.closest('.nbpal,.nbsw')){ nbPalOpen=''; renderCfg(); }
 }, true);
-addEventListener('resize', ()=>{ layoutTabs(); growAllEd(); syncRel(); refitPaths(); placeType();
-  placeUserPop(); homeSortPlace();
-  if(tabPickOn()) openTabPick(); });
-addEventListener('scroll', ()=>homeSortPlace(), true);   // 文件夹卡、开始页滚了，排序菜单跟着按钮走
+let _resizeRaf=0, _resizeWin=false, _resizePane=false, _resizeStrip=false;
+function scheduleResize(kind){
+  if(kind==='win') _resizeWin=true;
+  else if(kind==='pane') _resizePane=true;
+  else if(kind==='strip') _resizeStrip=true;
+  if(_resizeRaf) return;
+  _resizeRaf=requestAnimationFrame(()=>{
+    const w=_resizeWin, p=_resizePane, s=_resizeStrip;
+    _resizeRaf=0; _resizeWin=_resizePane=_resizeStrip=false;
+    if(w || p || s) layoutTabs();
+    if(w || p){ growAllEd(); syncRel(); refitPaths(); }
+    if(w){
+      placeType(); placeUserPop(); homeSortPlace();
+      if(tabPickOn()) openTabPick();
+    }
+    if(SHELL && (w || p || s)) amnPublishDragRegionsSoon();
+  });
+}
+addEventListener('resize', ()=>scheduleResize('win'));
 if(window.ResizeObserver){
   const pane=$('#docpane');
-  if(pane) new ResizeObserver(()=>{ layoutTabs(); growAllEd(); syncRel(); refitPaths(); }).observe(pane);
+  if(pane) new ResizeObserver(()=>scheduleResize('pane')).observe(pane);
   const strip=$('#tabstrip');
-  if(strip) new ResizeObserver(()=>layoutTabs()).observe(strip);
+  if(strip) new ResizeObserver(()=>scheduleResize('strip')).observe(strip);
 }
 addEventListener('blur', closeCtx);
 /* 空白处右键：不弹自己的菜单，交回系统 */
@@ -14514,6 +15571,9 @@ document.addEventListener('contextmenu', e=>{ if(!e.target.closest('[data-seq],#
    v23 新增：trashDoc（文件 → 移到废纸篓，⌘⌫），state() 跟着多一个键 canTrash。
    5.4.1：列表栏下线，toggleLists / toggleSidebar 留成空壳。
    已有方法一律保留。 */
+function maybeCloseCfg(){
+  if(cfgOn() && !cfgDirty()) closeCfg();
+}
 window.AMN = {
   closeTab(){ if(curTab) closeTab(curTab); },
   save(){ const t=active(); if(t&&t.editing) saveEdit(false); },
@@ -14572,14 +15632,14 @@ window.AMN = {
   enterEdit(){ const t=active(); if(t && !t.editing) startEdit(); },
   toggleEdit(){ const t=active(); if(!t) return; t.editing ? finishEdit() : startEdit(); },
   rescan(){ doRescan(); },
-  openNotes(){ openNotesFolder(); },
+  openNotes(){ maybeCloseCfg(); openNotesFolder(); },
   /* 菜单栏「最近」（她定的：回主页的最近打开）。SOLO 没有开始页，照旧走 goHome（看不到变化，跟以前一样）。 */
-  openRecent(){ if(!showInHome('/recent')) goHome(false); },
+  openRecent(){ maybeCloseCfg(); if(!showInHome('/recent')) goHome(false); },
   /* 壳递进来的文件（访达双击、拖到 Dock、amnote://open、-AMNOpenAtLaunch）：
      shell:true ＝「别顶掉正在读的那一篇」，见 openDoc。页面自己的拖放和
      链接点击不带这一笔，照旧复用当前标签。 */
-  openPath(rel){ if(rel) openByPath(rel, {shell:true}); },
-  openExternalPath(abs){ if(abs) openExtPath(abs); },
+  openPath(rel){ if(rel){ maybeCloseCfg(); openByPath(rel, {shell:true}); } },
+  openExternalPath(abs){ if(abs){ maybeCloseCfg(); openExtPath(abs); } },
   /* 5.7：壳弹完 NSOpenPanel 之后调这两条，参数是绝对路径。 */
   addNotebooks(paths){ addNotebooks(paths); },
   relocateNotebook(id, path){ relocateNotebook(id, path); },
@@ -14591,29 +15651,30 @@ window.AMN = {
   trashDoc(){ const t=active(); if(t && !t.ext && !t.editing) trashDoc(t.path); },
   print(){ try{ window.print(); }catch(e){} },
   escape(){
-    if($('#ctx').classList.contains('on')){ closeCtx(); return; }
-    if(homeSortClose(true)) return;
-    if(tabPickOn()){ closeTabPick(); return; }
-    if(olFloatOn()){ closeOlFloat(); syncToc(); return; }
-    if($('#slash').classList.contains('on')){ hideSlash(); return; }   // 看得见就先收它，这一下 Esc 到此为止
-    if(typeOn()){ closeType(); return; }
-    const wp=$('#wlpick'); if(wp && wp.classList.contains('on')){ wp.classList.remove('on'); return; }
-    const fb=$('#fmt'); if(fb && fb.classList.contains('on')){ hideFmt(); return; }
-    if(quickOn()){ closeQuick(); return; }
-    if(qlOn){ closeQL(); return; }
-    if(cfgOn()){ closeCfg(); return; }
+    if($('#ctx').classList.contains('on')){ closeCtx(); return true; }
+    if(homeSortClose(true)) return true;
+    if(tabPickOn()){ closeTabPick(); return true; }
+    if(olFloatOn()){ closeOlFloat(); syncToc(); return true; }
+    if($('#slash').classList.contains('on')){ hideSlash(); return true; }   // 看得见就先收它，这一下 Esc 到此为止
+    if(typeOn()){ closeType(); return true; }
+    const wp=$('#wlpick'); if(wp && wp.classList.contains('on')){ wp.classList.remove('on'); return true; }
+    const fb=$('#fmt'); if(fb && fb.classList.contains('on')){ hideFmt(); return true; }
+    if(quickOn()){ closeQuick(); return true; }
+    if(qlOn){ closeQL(); return true; }
+    if(cfgOn()){ closeCfg(); return true; }
     /* 窄窗里关联是覆在正文上的一层，Esc 先收它。宽窗停靠着的那一档不收——
        它跟大纲一样是常驻栏，不该被 Esc 关掉。专注模式下它 opacity:0 看不见，
        那一下 Esc 该留给「退出专注」——看不见的一层不该抢走 Esc（同下面头像浮层）。 */
-    if(REL_ON && !olWide() && !FOCUS){ AMN.toggleRelated(); return; }
-    if(FOCUS){ setFocus(false); return; }
+    if(REL_ON && !olWide() && !FOCUS){ AMN.toggleRelated(); return true; }
+    if(FOCUS){ setFocus(false); return true; }
     /* 头像浮层排在这几层后面。它会被 ⌘K 面板／快看／设置整个盖住，专注模式下
        还跟着 .rightgrp 一起淡出——看不见的一层不该抢走 Esc。上面那几处也都在
        打开时顺手关掉它，这一条只兜「浮层是当前唯一开着的东西」。 */
-    if(userPopOn()){ closeUserPop(); return; }
+    if(userPopOn()){ closeUserPop(); return true; }
     const t=active();
-    if(t && t.editing){ cancelEdit(); return; }
-    if(kw){ clearQ(false); return; }
+    if(t && t.editing){ cancelEdit(); return true; }
+    if(kw){ clearQ(false); return true; }
+    return false;
   },
   /* 壳那边「取消」的回执靠一个 50 毫秒的延时判定，极端情况下会先送一条 null
      再送真实选择。所以收到 null 不立刻销毁回调，延后一拍再销毁。 */
@@ -14644,7 +15705,7 @@ window.AMN = {
       /* 任何一个标签有没存的改动都算（审查 P0-1）：壳关主窗口、⌘Q、装更新前都只看这一位，以前只看眼前这篇，
          后台那篇撞了冲突、字还没存，壳照样直接关。副作用：只有后台脏时菜单「存储」也亮着，按了只存眼前这篇（没在编辑就什么都不做） */
       dirty:TABS.some(dirty), editing:!!(t&&t.editing),
-      canEdit:hasDocNow(t) && !t.ext && kindOfTab(t)==='md' && canEditPath(t.path),
+      canEdit:hasDocNow(t) && !t.ext && !t.editing && kindOfTab(t)==='md' && canEditPath(t.path),
       /* 第 14 个键（v23）。编辑态一律为假：⌘⌫ 在编辑器里是「删到行首」，
          菜单项灰掉这一下按键才会放行给正文。 */
       canTrash:hasDocNow(t) && !t.ext && !t.editing && canTrashPath(t.path),
@@ -14691,6 +15752,14 @@ addEventListener('keydown', e=>{
     const t=active();
     if(t && t.editing){ e.preventDefault(); saveEdit(false); return; }
   }
+  // ⌘↩ 完成并保存编辑（非块源码框、且没有浮层/斜杠菜单挡着时）
+  if(e.metaKey && !e.shiftKey && !e.altKey && e.key==='Enter'){
+    const t=active();
+    if(t && t.editing && !cfgOn() && !quickOn() && !qlOn && !typeOn() && !slashOn()
+       && !(e.target && e.target.closest && e.target.closest('textarea.blk'))){
+      e.preventDefault(); finishEdit(); return;
+    }
+  }
   if(e.metaKey && e.key===','){ e.preventDefault(); openCfg(); return; }
   if(e.metaKey && e.altKey && e.key.toLowerCase()==='c'){
     e.preventDefault(); const t=active(); if(t && t.path) clipPath(t.path); return; }
@@ -14728,7 +15797,7 @@ addEventListener('keydown', e=>{
   }
   if(SHELL) return;                       // 下面几条壳里走菜单转发
   if(e.metaKey && e.altKey && e.key.toLowerCase()==='k'){ e.preventDefault(); focusSearch(); return; }
-  if(e.metaKey && e.key.toLowerCase()==='k'){ e.preventDefault(); AMN.quickOpen(); return; }
+  if(e.metaKey && !e.shiftKey && !e.altKey && e.key.toLowerCase()==='k'){ e.preventDefault(); AMN.quickOpen(); return; }
   /* ⌥⌘N 新建随手记（5.7 起，壳里由菜单转发）。按住 Option 时 e.key 可能是
      死键或 ñ，所以先认 e.code。⌘N 仍然是「新建窗口」，这一条必须排在它前面。 */
   if(e.metaKey && e.altKey && (e.code==='KeyN' || e.key.toLowerCase()==='n')){
@@ -14999,8 +16068,20 @@ if(EMBED){
   });
 
   if(!TOKEN_OK && IS_HTTP) bnr('upgrade', true);
-  // solo 窗口一律不轮询：它只显示自己那一份，不该替主窗口收件
-  if(LIVE && !SOLO){ tick(); setInterval(tick, 3000); }
+  // solo 窗口一律不轮询：它只显示自己那一份，不该替主窗口收件；
+  // 正常窗口按可见性与聚焦态自适应轮询：隐藏暂停、失焦 12s、聚焦 3s。
+  if(LIVE && !SOLO){
+    if(!document.hidden){ tick(); scheduleTick(); }
+    document.addEventListener('visibilitychange', ()=>{
+      if(document.hidden){ clearTimeout(tickTimer); tickTimer=null; }
+      else{
+        if(_needTreeReload){ _needTreeReload=false; loadTree(); }
+        tick(); scheduleTick();
+      }
+    });
+    addEventListener('focus', ()=>{ if(!document.hidden){ tick(); scheduleTick(); } });
+    addEventListener('blur', ()=>{ if(!document.hidden) scheduleTick(); });
+  }
   if(SOLO){ const d=QS.get('doc'); if(d) openByPath(d); }
 }
 paintIcons(document);
@@ -15021,6 +16102,7 @@ if(!EMBED && !SOLO){
   if(f && SHELL) setTimeout(()=>notify(TR('系统菜单里的少数项目会在下次启动后换成新语言')), 900);
 })();
 post({type:'ready'});
+pushNativeState();
 
 /* 地址栏带 mdrt 才跑：富文本写回 markdown 再渲染，必须还是屏幕上那一块。
    平时一个断言都不执行。 */

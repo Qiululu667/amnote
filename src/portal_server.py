@@ -358,11 +358,27 @@ def nb_online():
     return [v for v in fulltext.vaults() if v.online]
 
 
+_cfg_cache = {}                       # {vid: {"key": (path, mtime_ns, size), "val": dict}}
+
+
 def cfg(v=None):
-    """每次现读，改完 config.json 不用重启服务。"""
+    """按 (config_path, mtime_ns, size) 缓存配置，仍走 open_regular 读盘。
+    改完 config.json 立刻失效，不用重启服务，同时消除每次 /__status 多次无意义 json.load。"""
     v = v or V()
-    c, _ = fulltext.load_config(v.config_path)
-    return c
+    path = v.config_path
+    try:
+        st = os.stat(path)
+        key = (path, st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = (path, None, None)
+    with _lock:
+        c = _cfg_cache.get(v.vid)
+        if c and c["key"] == key:
+            return c["val"]
+    val, _ = fulltext.load_config(path)
+    with _lock:
+        _cfg_cache[v.vid] = {"key": key, "val": val}
+    return val
 
 
 def note_dir(v=None):
@@ -511,50 +527,36 @@ FP_TAIL = 9973                        # 尾巴有这么多档（微秒），< 0.
 
 def fingerprint(v=None):
     """一本的指纹：md/html ＋ 附件的文件数、最新 mtime，外加上面那个「汇总」。
-    任一变了就说明有动静。附件也算，不然新拖进来一份 pdf 要等到手动重扫才进索引。"""
+    任一变了就说明有动静。附件也算，不然新拖进来一份 pdf 要等到手动重扫才进索引。
+    与 fulltext.walk_files() 共用统一遍历器与排除口径，遍历前仅读一次规则。"""
     v = v or V()
-    n = 0
-    newest = 0.0
-    acc = 0
-    c = cfg(v)
-    skip = tuple(c["跳过目录关键词"]) + tuple(c["噪声目录"])
-    exts = (".md", ".html", ".htm") + tuple(fulltext.ATT_EXT)
-    for dp, dn, fns in os.walk(v.root):
-        dn[:] = [d for d in dn
-                 if d != ".amnote" and not any(t in d for t in skip)]
-        for fn in fns:
-            if fn.startswith((".", "_", "~$")):
-                continue
-            if not fn.lower().endswith(exts):
-                continue
-            full = os.path.join(dp, fn)
-            try:
-                st = os.stat(full)
-            except OSError:
-                continue
-            n += 1
-            if st.st_mtime > newest:
-                newest = st.st_mtime
-            acc += zlib.crc32(b"%d:%d" % (st.st_mtime_ns, st.st_size),
-                              zlib.crc32(os.fsencode(full)))
-    return {"文件数": n, "最新改动": round(newest, 1), "汇总": acc & FP_MASK}
-
-
-def vault_fingerprint(v):
-    """一本的指纹，**自适应缓存**：上一趟 walk 花了多久，就多留久一点
-    （`max(2, 8×耗时)`）。一本三秒的大库乘上笔记本数，再按每 3 秒问一次的
-    频率去 walk，机器会一直有一颗核在转。"""
-    now = time.time()
-    with _lock:
-        c = _cache.get(v.vid)
-        if c and now - c["at"] <= max(2.0, 8 * c["耗时"]):
-            return c["fp"]
-    t0 = time.time()
     with fulltext.use(v):
-        fp = fingerprint(v)
-    with _lock:
-        _cache[v.vid] = {"fp": fp, "at": time.time(), "耗时": time.time() - t0}
+        _, fp = fulltext.scan_files_and_fp(v.root, collect=False)
     return fp
+
+
+def vault_fingerprint(v, force=False):
+    """一本的指纹，**自适应缓存 ＋ per-vault Single-Flight 锁**：上一趟 walk 花了多久，
+    就多留久一点（`max(2, 8×耗时)`）；多标签并发穿透时仅放一条线程扫盘，其余复用结果。"""
+    if not force:
+        now = time.time()
+        with _lock:
+            c = _cache.get(v.vid)
+            if c and now - c["at"] <= max(2.0, 8 * c["耗时"]):
+                return c["fp"]
+    with v.fp_lock:
+        if not force:
+            now = time.time()
+            with _lock:
+                c = _cache.get(v.vid)
+                if c and now - c["at"] <= max(2.0, 8 * c["耗时"]):
+                    return c["fp"]
+        t0 = time.time()
+        fp = fingerprint(v)
+        dt = time.time() - t0
+        with _lock:
+            _cache[v.vid] = {"fp": fp, "at": time.time(), "耗时": dt}
+        return fp
 
 
 def cached_fingerprint():
@@ -1911,7 +1913,7 @@ def _save_md_at(req, rel, full, pl, body, force):
     if old == body:
         return {"ok": True, "结果": str(T("没有改动")), "路径": rel,
                 "字节": {"写前": len(old.encode()), "写后": len(old.encode())},
-                "改于": _mtime_at(pl)}
+                "改于": _mtime_at(pl), "未改": True}
 
     # 编辑期间这份被别处改过（另一个标签、编辑器、外包脚本）→ 先拦一次，别默默盖掉
     based = (req.get("基于") or "").strip()
@@ -2683,6 +2685,10 @@ def write_config(req: dict):
             json.dump(out, fp, ensure_ascii=False, indent=2)
     except OSError as e:
         return _bad(T("写失败：{e}", e=e))
+    with _lock:
+        _cfg_cache.pop(v.vid, None)
+        _invalidate_tree_view()
+    v.rules_cache["mtime"] = None
     _, problems = fulltext.load_config(config_path)
     return {"ok": True, "问题": problems, "笔记本": v.name}
 
@@ -2922,14 +2928,10 @@ def status():
     CLI 的 _same_dir 和壳的 adoptExisting 照旧认得出来；「状态」取全体最忙的
     一档，页面那颗小转轮不用管是哪一本在转。"""
     main = nb_main()
-    with fulltext.use(main):
-        try:
-            s = fulltext.index_status()
-            idx = {"收录": s.get("收录", 0), "状态": s.get("状态", "")}
-            last = s.get("上次同步", "")
-        except Exception:
-            idx, last = {"收录": 0, "状态": "异常"}, ""
-        nd = note_dir(main)
+    s = _nb_index_info(main)
+    idx = {"收录": s.get("收录", 0), "状态": s.get("状态", "")}
+    last = s.get("上次同步", "")
+    nd = note_dir(main)
     # 顶层「状态」取全体最忙的一档：有一本在扫就是「扫描中」，
     # 页面那颗小转轮不用去管是哪一本在转
     busy = any(v.state["运行中"] for v in nb_all())
@@ -2945,27 +2947,62 @@ def status():
             "同步轮次": _state["同步轮次"]}
 
 
-_nb_count = {}                        # {vid: {"key": _db_key(), "值": 收录}}
+_nb_status_cache = {}                 # {vid: {"key": _db_key(), "val": {...}}}
 
 
-def _nb_doc_count(v):
-    """那一本索引里的文档数，**按 (vid, db 指纹) 缓存**。
+def _db_inode(db_path):
+    try:
+        st = os.stat(db_path)
+        return (st.st_dev, st.st_ino)
+    except OSError:
+        return None
 
-    /__status 页面每 3 秒问一次，一本就是开一次 sqlite 再 COUNT(*)；N 本乘上
-    这个频率，光报个篇数就在不停开库。键用 `_db_key()`（连 -wal 一起看，
-    树缓存用的是同一把），db 没动过就直接给上一次数出来的。
+
+def _nb_index_info(v):
+    """这一本的轻量索引摘要，按 `(vid, _db_key(), v.sync_gen)` 缓存并走 `fast=True`（跳过全表扫）。
+
+    `status()` 和 `_nb_doc_count(v)` 共用这份缓存：DB 没动时 0 次开库；
+    `运行中` / `出错` 这两项内存状态每次实时读取，绝不返回过期的运行状态。
     """
     with fulltext.use(v):
         key = _db_key()
-        c = _nb_count.get(v.vid)
-        if c and c["key"] == key:
-            return c["值"]
-        try:
-            n = fulltext.index_status().get("收录", 0)
-        except Exception:
-            return 0
-    _nb_count[v.vid] = {"key": key, "值": n}
-    return n
+        ckey = (key, v.sync_gen)
+        with _lock:
+            c = _nb_status_cache.get(v.vid)
+            cached = c["val"] if (c and c["key"] == ckey) else None
+        if cached is None:
+            if key == (None, None):
+                cached = {"建库": False, "收录": 0, "上次同步": "",
+                          "树版本": "", "db_ino": None}
+            else:
+                try:
+                    s = fulltext.index_status(fast=True)
+                    cached = {"建库": s.get("状态") != "未建库",
+                              "收录": s.get("收录", 0),
+                              "上次同步": s.get("上次同步", ""),
+                              "树版本": s.get("树版本", ""),
+                              "db_ino": _db_inode(v.db_path)}
+                    with _lock:
+                        _nb_status_cache[v.vid] = {"key": ckey, "val": cached}
+                except Exception:
+                    return {"收录": 0, "状态": "异常", "上次同步": "",
+                            "树版本": "", "db_ino": None}
+    if v.state["运行中"]:
+        st_word = "同步中"
+    elif v.state.get("出错"):
+        st_word = "异常"
+    elif not cached["建库"]:
+        st_word = "未建库"
+    else:
+        st_word = "就绪"
+    return {"收录": cached["收录"], "状态": st_word,
+            "上次同步": cached["上次同步"],
+            "树版本": cached["树版本"], "db_ino": cached["db_ino"]}
+
+
+def _nb_doc_count(v):
+    """那一本索引里的文档数，直接复用 `_nb_status_cache`。"""
+    return _nb_index_info(v).get("收录", 0)
 
 
 def nb_entries():
@@ -3133,11 +3170,26 @@ def _nb_check_root(path, exclude=None):
     return full, ""
 
 
+def _forget_map_cache(vid):
+    """清除某一本的地图缓存（调用方须已持 `_lock`）。"""
+    for k in [k for k in _map_cache if k[0] == vid]:
+        _map_cache.pop(k, None)
+
+
+def _invalidate_tree_view():
+    """清除合并树缓存（调用方须已持 `_lock`）。"""
+    _tree_view_cache["key"] = None
+    _tree_view_cache["data"] = None
+    _tree_view_cache["json"] = None
+
+
 def _nb_forget(vid):
     """一本被移除／换了位置之后，把按 vid 记着的缓存和撤销表清干净。"""
     with _lock:
-        for cache in (_cache, _tree_cache, _marks_cache, _map_cache, _nb_count):
+        for cache in (_cache, _tree_cache, _marks_cache, _nb_status_cache, _cfg_cache):
             cache.pop(vid, None)
+        _forget_map_cache(vid)
+        _invalidate_tree_view()
         for k in [k for k in _trashed if k[0] == vid]:
             _trashed.pop(k, None)
 
@@ -3145,6 +3197,8 @@ def _nb_forget(vid):
 def _nb_result(before, extra=None):
     """一条动作的响应。`变化` 给页面做本地存储的迁移：
     模式从「单」翻到「多」时所有老路径要补上 `主名/` 前缀，翻回去要剥掉。"""
+    with _lock:
+        _invalidate_tree_view()
     r = notebooks_view()
     ch = {"从": before, "到": nb_mode(),
           "主名": nb_main().name if nb_main() else ""}
@@ -3204,7 +3258,8 @@ def notebooks_do(req):
             old = v.name
             v.name = name
             with _lock:
-                _map_cache.pop(v.vid, None)       # 地图正文里印着名字
+                _forget_map_cache(v.vid)          # 地图正文里印着名字
+                _invalidate_tree_view()
             return _nb_result(before, {"旧名": old, "新名": name})
 
         if act == "颜色":
@@ -3410,13 +3465,16 @@ def _sync_vault(v):
     finally:
         with _lock:
             _state["同步轮次"] += 1
+            _nb_status_cache.pop(v.vid, None)
         # 添加一本时先手动把「扫描中」点亮了（线程可能还没排上），这里落下来。
         # 锁还被别人拿着就说明真有一趟在跑，别把它的状态抹了
         if not v.sync_lock.locked():
             v.state["运行中"] = False
 
 
-_tree_cache = {}                      # {vid: {"key":…, "data":…, "watch":…}}
+_tree_cache = {}                      # {vid: {"key":…, "tree_db_key":…, "data":…, "titles":…, "rev":…}}
+_tree_rev_seq = 0
+_tree_view_cache = {"key": None, "data": None, "json": None}
 
 # ── 「这一篇最近被哪个 Agent 动过」──────────────────────────
 #
@@ -3430,29 +3488,28 @@ _tree_cache = {}                      # {vid: {"key":…, "data":…, "watch":�
 JOURNAL_TAIL = 2000
 JOURNAL_TAIL_BYTES = 512 * 1024        # 只把流水的最后这么多字节读进来
 AGENT_MARK_TTL = 7 * 86400
-_marks_cache = {}                     # {vid: {"key":…, "data":…}}
+_marks_cache = {}                     # {vid: {"key":…, "data":…, "sig":…, "expire_at":…}}
 
 
 def _journal_key():
-    """缓存键。**要带上「现在是第几个钟头」**：这张表里每条都带 7 天的期限，
-    而键只看流水文件的话，一份不再改动的流水会让「三个月前那次 Agent 改动」
-    永远留在缓存里，标记过了期也退不下去。"""
-    hour = int(time.time() // 3600)
+    """流水文件指纹（不再附带整点 hour，避免每小时全库无意义强失效）。"""
     try:
         st = os.stat(V().journal)
-        return (round(st.st_mtime, 2), st.st_size, hour)
+        return (round(st.st_mtime, 2), st.st_size)
     except OSError:
-        return (None, hour)
+        return None
 
 
-def agent_marks():
-    """{路径: Agent 名字}。跟着流水文件的指纹（＋钟点）缓存，随 tree 一起失效。"""
+def _agent_marks_with_sig():
+    """({路径: Agent 名字}, 稳定签名)。仅在流水变化或最近一条 7 天标记真正到期时重算。"""
     vid = V().vid
     key = _journal_key()
+    now = time.time()
     with _lock:
         c = _marks_cache.get(vid)
-        if c and c["key"] == key and c["data"] is not None:
-            return c["data"]
+        if (c and c["key"] == key and c["data"] is not None
+                and now < c["expire_at"]):
+            return c["data"], c["sig"]
     # 只读尾部：流水能到几 MB，而这里要的信息全在末尾。seek 之后第一行多半是
     # 半条，丢掉；剩下的再按行数收进 deque
     tail = deque(maxlen=JOURNAL_TAIL)
@@ -3481,6 +3538,7 @@ def agent_marks():
             last[p] = e                          # 尾部的顺序就是时间顺序
     now = time.time()
     out = {}
+    earliest_expire = float("inf")
     for p, e in last.items():
         if e.get("来源") != fulltext.SRC_AGENT:
             continue
@@ -3494,26 +3552,103 @@ def agent_marks():
             continue
         if 0 <= now - at <= AGENT_MARK_TTL:
             out[p] = who
+            exp = at + AGENT_MARK_TTL
+            if exp < earliest_expire:
+                earliest_expire = exp
+    sig = tuple(sorted(out.items()))
     with _lock:
-        _marks_cache[vid] = {"key": key, "data": out}
-    return out
+        _marks_cache[vid] = {"key": key, "data": out, "sig": sig,
+                             "expire_at": earliest_expire}
+    return out, sig
+
+
+def agent_marks():
+    """{路径: Agent 名字}。"""
+    return _agent_marks_with_sig()[0]
 
 
 def _db_key():
-    """索引库的指纹，当树缓存的键。
+    """索引库的指纹，当状态缓存和老库树缓存的键。
 
-    **要连 -wal 一起看**：库是 WAL 模式，写入先落 fulltext.db-wal，
-    主库文件的 mtime 要等 checkpoint 才动。只盯 .db 会一直返回过期的树。
+    用 `(st_ino, st_mtime_ns, st_size)` 连 `-wal` 一起看：同时覆盖 inode 整库替换与
+    同 10ms 窗口内同字节连续写入，消除粗粒度截断导致的缓存脏读。
     """
     db_path = V().db_path
     out = []
     for p in (db_path, db_path + "-wal"):
         try:
             st = os.stat(p)
-            out.append((round(st.st_mtime, 2), st.st_size))
+            out.append((st.st_ino, st.st_mtime_ns, st.st_size))
         except OSError:
             out.append(None)
     return tuple(out)
+
+
+def _tree_view_cached():
+    """返回 `(tree_dict, json_str)`；各本树版本与 `nb_entries()` 未变时直接复用合并结果与 JSON。"""
+    if not nb_multi():
+        main = nb_main()
+        one = tree_one(main)
+        if not one.get("ok"):
+            return one, json.dumps(one, ensure_ascii=False)
+        with _lock:
+            c = _tree_cache.get(main.vid)
+            rev = c["rev"] if c else None
+            tv_key = ("单", main.vid, rev)
+            if (_tree_view_cache["key"] == tv_key
+                    and _tree_view_cache["data"] is one
+                    and _tree_view_cache["json"] is not None):
+                return _tree_view_cache["data"], _tree_view_cache["json"]
+        j = json.dumps(one, ensure_ascii=False)
+        with _lock:
+            _tree_view_cache["key"] = tv_key
+            _tree_view_cache["data"] = one
+            _tree_view_cache["json"] = j
+        return one, j
+
+    parts = []
+    revs = []
+    for v in nb_online():
+        with fulltext.use(v):                     # 出去自动还原，别把线程留在最后一本上
+            one = tree_one(v)
+        if not one.get("ok"):
+            continue
+        with _lock:
+            c = _tree_cache.get(v.vid)
+            rev = c["rev"] if c else None
+        revs.append((v.vid, v.name, rev))
+        parts.append((v, one))
+    entries = nb_entries()
+    entries_sig = tuple((e["id"], e["名字"], e["路径"], e["颜色"],
+                         e["状态"], e["收录"], e["随手记目录"], e["默认"])
+                        for e in entries)
+    tv_key = ("多", tuple(revs), entries_sig)
+    with _lock:
+        if (_tree_view_cache["key"] == tv_key
+                and _tree_view_cache["data"] is not None
+                and _tree_view_cache["json"] is not None):
+            return _tree_view_cache["data"], _tree_view_cache["json"]
+
+    docs, dirs, notes = [], [], []
+    n_root = 0
+    synced = ""
+    for v, one in parts:
+        docs += [out_row(v, d) for d in one["文档"]]
+        dirs += [dict(d, 本=v.name) for d in one["目录"]]
+        notes += [out_row(v, d) for d in one["随手记"]]
+        n_root += one.get("根文档", 0)
+        synced = max(synced, one.get("生成时间") or "")
+    docs.sort(key=lambda x: -x["改于"])
+    notes.sort(key=lambda x: -x["改于"])
+    data = {"ok": True, "目录": dirs, "文档": docs, "附件": [], "随手记": notes,
+            "根文档": n_root, "总数": len(docs), "生成时间": synced,
+            "笔记本": entries}
+    j = json.dumps(data, ensure_ascii=False)
+    with _lock:
+        _tree_view_cache["key"] = tv_key
+        _tree_view_cache["data"] = data
+        _tree_view_cache["json"] = j
+    return data, j
 
 
 def tree_view():
@@ -3523,167 +3658,183 @@ def tree_view():
     每条多一个 `本`；`目录` 是各本的顶层目录各列各的（两本都有「会议」时
     是两条，靠 `本` 分开）；`根文档`／`总数` 求和。**单本时一个字不变。**
     """
-    if not nb_multi():
-        return tree_one(nb_main())
-    docs, dirs, notes = [], [], []
-    n_root = 0
-    synced = ""
-    for v in nb_online():
-        with fulltext.use(v):                     # 出去自动还原，别把线程留在最后一本上
-            one = tree_one(v)
-        if not one.get("ok"):
-            continue
-        docs += [out_row(v, d) for d in one["文档"]]
-        dirs += [dict(d, 本=v.name) for d in one["目录"]]
-        notes += [out_row(v, d) for d in one["随手记"]]
-        n_root += one.get("根文档", 0)
-        synced = max(synced, one.get("生成时间") or "")
-    docs.sort(key=lambda x: -x["改于"])
-    notes.sort(key=lambda x: -x["改于"])
-    return {"ok": True, "目录": dirs, "文档": docs, "附件": [], "随手记": notes,
-            "根文档": n_root, "总数": len(docs), "生成时间": synced,
-            "笔记本": nb_entries()}
+    return _tree_view_cached()[0]
+
+
+def tree_view_json():
+    """/__tree 路由专用：直接返回缓存的合并 JSON 字符串，避免重复序列化万篇记录。"""
+    return _tree_view_cached()[1]
+
+
+def _tree_cache_inputs(v):
+    """计算 `tree_one(v)` 缓存键及依赖，纯 `.csv`/`.xlsx` 附件写入不再击穿树缓存。"""
+    info = _nb_index_info(v)
+    tv = info.get("树版本") or ""
+    db_ino = info.get("db_ino")
+    if tv and db_ino is not None:
+        tree_db_key = ("tv", db_ino, tv)
+    else:
+        tree_db_key = ("db", _db_key())
+    marks, marks_sig = _agent_marks_with_sig()
+    c_cfg = cfg(v)
+    generic = tuple(c_cfg.get("通用标题") or ())
+    names = c_cfg.get("板块名") or {}
+    nd_rel = note_dir(v)
+    cfg_sig = (generic, tuple(sorted(names.items())), nd_rel)
+    return (tree_db_key, marks_sig, cfg_sig), tree_db_key, marks, generic, names, nd_rel
 
 
 def tree_one(v):
     """一本的树。路径都是库内相对路径，不带前缀——加前缀是 tree_view 的事。
 
-    **数据源是 fulltext.db 的「文档」表**。v20 前是 scan_tags.py 生成的
-    产出清单.json，那条路要求文件先打标签才进得来，1187 份没打标签的挂在
-    另一张表上，两批合起来才是「文件夹里有什么可读的」。索引没有这道门槛，
-    收的就是全部，少一层账。
-
-    只给 md 和 html。每条带 路径 / 标题 / 类型 / 改于 / 预览 / 骨架。
-    「附件」那个键留着但恒为空数组：pdf / xlsx / csv 的文字
-    照旧进索引搜得到，只是不在门户里列、也不在门户里渲染。
-
-    目录树只把「装着文件的目录」列出来，空壳目录和被跳过的目录自动消失。
-    份数是含子目录的累计数。缓存跟着索引库的指纹走，没同步过就不重算。
-
-    5.6 起每篇可能多一个「代理」：这一篇最近一次改动是本机某个 AI 助手写的
-    （见 agent_marks）。没有这回事就没有这个键。**流水的指纹也进缓存键**——
-    署名只落在流水里，光盯 db 的话卡片上那行 ✦ 会等到下一次索引变动才出现。
-
+    缓存键使用 `(树版本或 db 兜底标识, agent_marks 签名, 配置签名)`，
+    并配 per-vault `v.tree_lock` 防并发穿透：纯附件变动不再击穿树缓存。
     """
+    global _tree_rev_seq
     bind(v)
     if not v.online:
         return _bad(T("笔记本「{n}」现在找不到，它的文件夹可能被挪走了", n=v.name))
-    key = (_db_key(), _journal_key())
+    key, tree_db_key, marks, generic, names, nd_rel = _tree_cache_inputs(v)
     with _lock:
         c = _tree_cache.get(v.vid)
     if c and c["key"] == key and c["data"]:
         return c["data"]
 
-    try:
-        con = fulltext.connect()
-        # 骨架是索引时算好存下来的一列（fulltext.skeleton_of），这儿**只带出来、
-        # 不现算**：文件夹页一次要画上千张卡，现算等于把整本库的正文再跑一遍。
-        # 列可能不在——老库还没迁移、或者这是只读连接（迁移不许在只读上跑）。
-        # 探一下，没有就取空串，卡片画一张白纸，不至于整棵树读不出来。
-        cols = {r[1] for r in con.execute("PRAGMA table_info(文档)")}
-        sk_col = "骨架" if "骨架" in cols else "''"
-        # 只取正文开头：标题在第一个 `# ` 里，整份 md 拉出来白读几 MB
-        rows = con.execute("SELECT 路径,类型,mtime,substr(正文,1,4000),%s "
-                           "FROM 文档 WHERE 类型 IN ('md','html')"
-                           % sk_col).fetchall()
-        synced = fulltext.meta_get(con, "上次同步")
-        con.close()
-    except Exception as e:
-        return _bad(T("fulltext.db 读不了：{e}（跑一次重扫）", e=e))
+    with v.tree_lock:
+        key, tree_db_key, marks, generic, names, nd_rel = _tree_cache_inputs(v)
+        with _lock:
+            c = _tree_cache.get(v.vid)
+        if c and c["key"] == key and c["data"]:
+            return c["data"]
 
-    generic = tuple(cfg().get("通用标题") or ())
-    marks = agent_marks()
-    docs = []
-    for rel, kind, mt, head, sk in rows:
-        d = {"路径": rel, "标题": title_of(rel, head or "", kind, generic),
-             "类型": kind, "改于": round(mt or 0, 1),
-             "预览": list_preview(head or "", kind), "骨架": sk or ""}
-        if marks.get(rel):
-            d["代理"] = marks[rel]
-        docs.append(d)
-    docs.sort(key=lambda x: -x["改于"])
-
-    # 每层目录的累计份数。a/b/c.md 要让 a 和 a/b 都加一
-    n_dir = {}
-    for r in docs:
-        seg = r["路径"].split("/")[:-1]
-        for i in range(len(seg)):
-            n_dir["/".join(seg[:i + 1])] = n_dir.get("/".join(seg[:i + 1]), 0) + 1
-
-    top = {}
-    for k in n_dir:
-        if "/" not in k:
-            top.setdefault(k, [])
-    for k in sorted(n_dir):
-        if k.count("/") == 1:
-            top.setdefault(k.split("/")[0], []).append(
-                {"名称": k.split("/")[1], "份数": n_dir[k]})
-
-    names = cfg().get("板块名") or {}
-    tree = [{"名称": name, "显示名": names.get(name.split("、")[0]) or name,
-             "份数": n_dir.get(name, 0), "子目录": top[name]}
-            for name in sorted(top)]
-
-    # 随手记单独给一份带预览的。就那几十份，现读现剥，不值得进索引那条路
-    notes = []
-    nd_rel = note_dir(v)
-    nd = os.path.join(v.root, nd_rel.replace("/", os.sep))
-    try:
-        fns = sorted(os.listdir(nd))
-    except OSError:
-        fns = []
-    for fn in fns:
-        if not fn.endswith(".md") or fn.startswith((".", "_")):
-            continue
-        full = os.path.join(nd, fn)
         try:
-            st = os.stat(full)
-            with open(full, encoding="utf-8", errors="replace", opener=fulltext.reg_opener) as f:
-                raw = f.read(20000)
-        except OSError:
-            continue
-        # 标题要在剥之前从原文里取：preview 会把 `# ` 一起削掉。
-        # 早期随手记只有标签块、没有 `# ` 标题行，退回文件名
-        one = {"路径": nd_rel + "/" + fn,
-               "标题": first_heading(raw) or clean_title(fn),
-               "改于": round(st.st_mtime, 1), "预览": preview(raw, 200)}
-        if marks.get(one["路径"]):
-            one["代理"] = marks[one["路径"]]
-        notes.append(one)
-    notes.sort(key=lambda x: -x["改于"])
+            con = fulltext.connect(readonly=True)
+            try:
+                # 骨架是索引时算好存下来的一列（fulltext.skeleton_of），这儿**只带出来、
+                # 不现算**：文件夹页一次要画上千张卡，现算等于把整本库的正文再跑一遍。
+                # 列可能不在——老库还没迁移、或者这是只读连接（迁移不许在只读上跑）。
+                # 探一下，没有就取空串，卡片画一张白纸，不至于整棵树读不出来。
+                cols = {r[1] for r in con.execute("PRAGMA table_info(文档)")}
+                sk_col = "骨架" if "骨架" in cols else "''"
+                # 只取正文开头：标题在第一个 `# ` 里，整份 md 拉出来白读几 MB；
+                # 树要取全部 md/html 的正文与骨架，按 rowid 顺序扫避免大比例随机回表并保持稳定次序
+                rows = con.execute("SELECT 路径,类型,mtime,substr(正文,1,4000),%s "
+                                   "FROM 文档 WHERE +类型 IN ('md','html') ORDER BY rowid"
+                                   % sk_col).fetchall()
+                synced = fulltext.meta_get(con, "上次同步")
+            finally:
+                con.close()
+        except Exception as e:
+            return _bad(T("fulltext.db 读不了：{e}（跑一次重扫）", e=e))
 
-    out = {"ok": True, "目录": tree, "文档": docs, "附件": [], "随手记": notes,
-           "根文档": sum(1 for r in docs if "/" not in r["路径"]),
-           "总数": len(docs), "生成时间": (synced or "")[:16]}
-    with _lock:
-        _tree_cache[v.vid] = {"key": key, "data": out}
-    return out
+        docs = []
+        titles = {}
+        for rel, kind, mt, head, sk in rows:
+            t_str = title_of(rel, head or "", kind, generic)
+            titles[rel] = t_str
+            d = {"路径": rel, "标题": t_str,
+                 "类型": kind, "改于": round(mt or 0, 1),
+                 "预览": list_preview(head or "", kind), "骨架": sk or ""}
+            if marks.get(rel):
+                d["代理"] = marks[rel]
+            docs.append(d)
+        docs.sort(key=lambda x: -x["改于"])
+
+        # 每层目录的累计份数。a/b/c.md 要让 a 和 a/b 都加一
+        n_dir = {}
+        for r in docs:
+            seg = r["路径"].split("/")[:-1]
+            for i in range(len(seg)):
+                n_dir["/".join(seg[:i + 1])] = n_dir.get("/".join(seg[:i + 1]), 0) + 1
+
+        top = {}
+        for k in n_dir:
+            if "/" not in k:
+                top.setdefault(k, [])
+        for k in sorted(n_dir):
+            if k.count("/") == 1:
+                top.setdefault(k.split("/")[0], []).append(
+                    {"名称": k.split("/")[1], "份数": n_dir[k]})
+
+        tree = [{"名称": name, "显示名": names.get(name.split("、")[0]) or name,
+                 "份数": n_dir.get(name, 0), "子目录": top[name]}
+                for name in sorted(top)]
+
+        # 随手记单独给一份带预览的。就那几十份，现读现剥，不值得进索引那条路
+        notes = []
+        nd = os.path.join(v.root, nd_rel.replace("/", os.sep))
+        try:
+            fns = sorted(os.listdir(nd))
+        except OSError:
+            fns = []
+        for fn in fns:
+            if not fn.endswith(".md") or fn.startswith((".", "_")):
+                continue
+            full = os.path.join(nd, fn)
+            try:
+                st = os.stat(full)
+                with open(full, encoding="utf-8", errors="replace", opener=fulltext.reg_opener) as f:
+                    raw = f.read(20000)
+            except OSError:
+                continue
+            # 标题要在剥之前从原文里取：preview 会把 `# ` 一起削掉。
+            # 早期随手记只有标签块、没有 `# ` 标题行，退回文件名
+            one = {"路径": nd_rel + "/" + fn,
+                   "标题": first_heading(raw) or clean_title(fn),
+                   "改于": round(st.st_mtime, 1), "预览": preview(raw, 200)}
+            if marks.get(one["路径"]):
+                one["代理"] = marks[one["路径"]]
+            notes.append(one)
+        notes.sort(key=lambda x: -x["改于"])
+
+        out = {"ok": True, "目录": tree, "文档": docs, "附件": [], "随手记": notes,
+               "根文档": sum(1 for r in docs if "/" not in r["路径"]),
+               "总数": len(docs), "生成时间": (synced or "")[:16]}
+        with _lock:
+            _tree_rev_seq += 1
+            _tree_cache[v.vid] = {"key": key, "tree_db_key": tree_db_key,
+                                  "data": out, "titles": titles,
+                                  "rev": _tree_rev_seq}
+        return out
 
 
 def rescan(req=None):
     """重扫：同步跑一轮，跑完返回和 /__tree 一模一样的对象。
 
-    **是增量的，不是全库重建。** fulltext.sync 只碰 (mtime, 大小) 变过的文件，
-    库里没动静时整趟 0.1 秒。这条被打得很频繁——门户每 3 秒问一次 /__pulse，
-    指纹一变就调它，边写随手记边保存就会一直触发——全量重建撑不住这个频率。
-    改了跳过 / 噪声规则也走这条：walk_files 每次现读 config.json，
-    新进来的按「新增」处理、被排掉的按「删除」处理，不用全量。
-
-    真正的全库重抽只有两种情况要做，都在命令行，不给按钮：换了索引截断参数
-    （`fulltext.py --compact`），或者索引库整个删了重建（`--sync`）。
-
-    同步跑不后台跑——前端点了「重扫」就是要等结果，后台跑会让界面看着旧列表
-    以为没生效。fulltext.sync 自带锁，撞上正在跑的那趟会直接返回，
-    这时给出的树是上一轮的，下一次 pulse 会再来一遍。
-
-    多本：body 里带 `nb` 就只扫那一本，不带就逐本扫一遍，返回合并的树。
+    多本：body 里带 `nb` 就只扫那一本；带 `强制` 或 `全部` 时逐本全扫；
+    其余情况先刷新各在线本指纹并与 `v.last_synced_fp` 比对，仅同步有指纹变化、
+    从未同步过或有到期重试项的本，跳过无变化的干净本。
     """
-    one = nb_by_name((req or {}).get("nb") or "")
-    which = [one] if one is not None else nb_online()
+    req = req or {}
+    nb_name = (req.get("nb") or "").strip()
+    force_all = bool(req.get("强制") or req.get("全部"))
+    one = nb_by_name(nb_name) if nb_name else None
+    if one is not None:
+        which = [one]
+    elif force_all:
+        which = nb_online()
+    else:
+        now = time.time()
+        which = []
+        for v in nb_online():
+            cur_fp = vault_fingerprint(v, force=True)
+            has_retry = bool(v.unread and any(at <= now for _, at in v.unread.values()))
+            db_fid = fulltext._db_file_id(v.db_path)
+            if (v.last_synced_fp is None
+                    or v.last_synced_fp != cur_fp
+                    or has_retry
+                    or db_fid is None
+                    or bool(v.state.get("出错"))
+                    or v.schema_ready != db_fid):
+                which.append(v)
     try:
         for v in which:
-            with fulltext.use(v):
-                fulltext.sync()
+            try:
+                with fulltext.use(v):
+                    fulltext.sync()
+            finally:
+                with _lock:
+                    _nb_status_cache.pop(v.vid, None)
     except Exception as e:
         return {"ok": False, "错误": f"{type(e).__name__}: {e}"}
     return tree_view()
@@ -3693,6 +3844,42 @@ def rescan(req=None):
 #: 而 offset 上限原来是 100000——`offset=100000` 会让**每一本**都把十万行连片段
 #: 一起读回来再扔掉。翻到两千条开外没有实际用途，就在这儿封顶（offset 同此上限）。
 SEARCH_FETCH_MAX = 2000
+
+
+def _titles_for_hits(v, rels):
+    """只给命中的这批库内相对路径补标题，绝不调用 tree_view() 拷贝全库万篇记录。
+
+    优先 O(1) 复用已命中有效树缓存的标题表；若未命中树缓存，仅对这批路径查 SQLite。"""
+    if not rels:
+        return {}
+    with fulltext.use(v):
+        info = _nb_index_info(v)
+        tv = info.get("树版本") or ""
+        db_ino = info.get("db_ino")
+        tree_db_key = ("tv", db_ino, tv) if (tv and db_ino is not None) else ("db", _db_key())
+        with _lock:
+            c = _tree_cache.get(v.vid)
+        if c and c.get("tree_db_key") == tree_db_key and c.get("titles") is not None:
+            titles = c["titles"]
+            return {r: titles[r] for r in rels if r in titles}
+        generic = tuple(cfg(v).get("通用标题") or ())
+        out_map = {}
+        try:
+            con = fulltext.connect(readonly=True)
+            try:
+                uniq = list(dict.fromkeys(rels))
+                for i in range(0, len(uniq), 400):
+                    bit = uniq[i:i + 400]
+                    q_sql = ("SELECT 路径,类型,substr(正文,1,4000) FROM 文档 "
+                             "WHERE 路径 IN (%s)" % ",".join("?" * len(bit)))
+                    for rel, kind, head in con.execute(q_sql, bit):
+                        if kind in ("md", "html"):
+                            out_map[rel] = title_of(rel, head or "", kind, generic)
+            finally:
+                con.close()
+        except Exception:
+            pass
+        return out_map
 
 
 def search_view(query):
@@ -3736,7 +3923,7 @@ def search_view(query):
     which = [only] if only is not None else nb_pick(query)
     if only is not None and not only.online:
         return _bad(T("笔记本「{n}」现在找不到，它的文件夹可能被挪走了", n=only.name))
-    hits, total, st = [], 0, None
+    items, total, st = [], 0, None
     for v in which:
         with fulltext.use(v):
             try:
@@ -3744,17 +3931,30 @@ def search_view(query):
                                     offset=0, subdir=sub, **kw)
             except ValueError:                   # since= 读不懂，见 since_ts
                 return _bad(T("since 要写成天数（7）或日期（2026-09-01）"))
+            except FileNotFoundError:            # 刚添加尚未建库的本优雅跳过，不拖垮其他本
+                r = {"ok": True, "状态": fulltext.index_status(), "结果": [], "总命中": 0}
         total += r.get("总命中", 0)
         st = st or r.get("状态")
-        hits += [out_row(v, h) for h in r.get("结果", [])]
+        for h in r.get("结果", []):
+            items.append((out_row(v, h), v, h["路径"]))
     if len(which) > 1:
         # 档次已经算进分数里了（第一档 +10），同分按改动时间新的在前
-        hits.sort(key=lambda h: (h.get("档", 2), -h.get("分数", 0),
-                                 _neg_time(h.get("改于"))))
-    hits = hits[off:off + n]
-    by = {d["路径"]: d["标题"] for d in (tree_view().get("文档") or [])}
-    for h in hits:
-        h["标题"] = by.get(h["路径"]) or clean_title(os.path.basename(h["路径"]))
+        items.sort(key=lambda item: (item[0].get("档", 2), -item[0].get("分数", 0),
+                                     _neg_time(item[0].get("改于"))))
+    items = items[off:off + n]
+    need_by_v = {}
+    v_map = {}
+    for h, v, raw_rel in items:
+        if h.get("类型") in ("md", "html"):
+            need_by_v.setdefault(v.vid, []).append(raw_rel)
+            v_map[v.vid] = v
+    title_maps = {vid: _titles_for_hits(v_map[vid], rels)
+                  for vid, rels in need_by_v.items()}
+    hits = []
+    for h, v, raw_rel in items:
+        t_val = (title_maps.get(v.vid) or {}).get(raw_rel)
+        h["标题"] = t_val or clean_title(os.path.basename(h["路径"]))
+        hits.append(h)
     return {"ok": True, "状态": st or {}, "结果": hits,
             "总命中": total, "偏移": off}
 
@@ -3838,31 +4038,34 @@ def links_view(query):
         return bool(n) and (n in stems or n in titles)
 
     try:
-        con = fulltext.connect()
-        outs = []
-        for kind, tgt, txt in con.execute(
-                "SELECT 类型,目标,文本 FROM 链接 WHERE 源=?", (rel,)):
-            live = (os.path.isfile(fulltext._full(tgt)) if kind == "路径"
-                    else _named(tgt))
-            outs.append({"目标": out(v, tgt) if kind == "路径" else tgt,
-                         "文本": txt or "",
-                         "存在": bool(live), "类型": kind})
-        # 反链只捞两类行，走 链接_目标 那条索引：路径链接直接按 目标 命中，
-        # [[题名]] 那批要在 Python 里比名字（大小写、标题 / 文件名两种写法），
-        # 但也只是全库题名链接，不再是整张表
-        backs, seen = [], set()
-        for src, kind, tgt, txt in con.execute(
-                "SELECT 源,类型,目标,文本 FROM 链接 "
-                "WHERE (类型='路径' AND 目标=?) OR 类型='题名' ORDER BY 源",
-                (rel,)):
-            if src == rel:
-                continue
-            hit = True if kind == "路径" else \
-                ((tgt or "").strip().lower() in mine)
-            if hit and (src, txt) not in seen:
-                seen.add((src, txt))
-                backs.append({"源": out(v, src), "文本": txt or ""})
-        con.close()
+        con = fulltext.connect(readonly=True)
+        try:
+            outs = []
+            for kind, tgt, txt in con.execute(
+                    "SELECT 类型,目标,文本 FROM 链接 WHERE 源=?", (rel,)):
+                live = (os.path.isfile(fulltext._full(tgt)) if kind == "路径"
+                        else _named(tgt))
+                outs.append({"目标": out(v, tgt) if kind == "路径" else tgt,
+                             "文本": txt or "",
+                             "存在": bool(live), "类型": kind})
+            # 反链用 UNION ALL 拆开，让「类型='路径' AND 目标=?」真正走 链接_目标 索引，
+            # 避免 OR 退化为全表扫描
+            backs, seen = [], set()
+            for src, kind, tgt, txt in con.execute(
+                    "SELECT 源,类型,目标,文本 FROM 链接 WHERE 类型='路径' AND 目标=? "
+                    "UNION ALL "
+                    "SELECT 源,类型,目标,文本 FROM 链接 WHERE 类型='题名' "
+                    "ORDER BY 源",
+                    (rel,)):
+                if src == rel:
+                    continue
+                hit = True if kind == "路径" else \
+                    ((tgt or "").strip().lower() in mine)
+                if hit and (src, txt) not in seen:
+                    seen.add((src, txt))
+                    backs.append({"源": out(v, src), "文本": txt or ""})
+        finally:
+            con.close()
     except Exception as e:
         return _bad(T("fulltext.db 读不了：{e}（跑一次重扫）", e=e))
     return {"ok": True, "路径": out(v, rel), "出链": outs, "反链": backs}
@@ -3907,9 +4110,11 @@ def recent_view(query):
     sql.append("ORDER BY mtime DESC LIMIT ?")
     args.append(n)
     try:
-        con = fulltext.connect()
-        rows = con.execute(" ".join(sql), args).fetchall()
-        con.close()
+        con = fulltext.connect(readonly=True)
+        try:
+            rows = con.execute(" ".join(sql), args).fetchall()
+        finally:
+            con.close()
     except Exception as e:
         return _bad(T("fulltext.db 读不了：{e}（跑一次重扫）", e=e))
     generic = tuple(cfg().get("通用标题") or ())
@@ -3947,9 +4152,10 @@ MAP_BUDGET_CAP = fulltext.MAP_BUDGET_CAP
 MAP_FILE = fulltext.MAP_FILE
 MAP_NOTE = fulltext.MAP_NOTE
 
-# 一张图画一遍要扫全库正文的前 4000 字，而设置面板、`amnote map` 和导出
-# 会连着问同一组参数。跟树一个套路：索引没动、参数没变就发上一张
-_map_cache = {}                       # {vid: {"key":…, "data":…}}
+# 一张图画一遍要扫正文前 4000 字，而设置面板、`amnote map` 和导出会轮流问不同目录。
+# 按 (vid, sub, per, depth, budget, multi) 做 32 槽 LRU，避免不同目录查询互踩缓存
+_MAP_CACHE_MAX = 32
+_map_cache = OrderedDict()
 
 
 def map_payload(v=None, sub="", per=MAP_MAX, depth=0, budget=MAP_BUDGET):
@@ -3960,26 +4166,37 @@ def map_payload(v=None, sub="", per=MAP_MAX, depth=0, budget=MAP_BUDGET):
     """
     v = v or V()
     bind(v)
-    key = (_db_key(), sub, per, depth, budget, nb_multi())
+    sub_norm = (sub or "").strip().strip("/")
+    multi = nb_multi()
+    db_key = _db_key()
+    ck = (v.vid, sub_norm, per, depth, budget, multi)
     with _lock:
-        c = _map_cache.get(v.vid)
-        if c and c["key"] == key and c["data"] is not None:
+        c = _map_cache.get(ck)
+        if c and c["db_key"] == db_key and c["data"] is not None:
+            _map_cache.move_to_end(ck)
             return c["data"]
     try:
-        con = fulltext.connect()
-        rows = fulltext.map_rows(con)
-        con.close()
+        con = fulltext.connect(readonly=True)
+        try:
+            rows = fulltext.map_rows(con, sub=sub_norm)
+        finally:
+            con.close()
     except Exception as e:
         return _bad(T("fulltext.db 读不了：{e}（跑一次重扫）", e=e))
-    if nb_multi():
+    if multi:
         root_name = v.name
         rows = [(out(v, r[0]),) + tuple(r[1:]) for r in rows]
+        sub_for_text = out(v, sub_norm) if sub_norm else ""
     else:
         root_name = os.path.basename(v.real_root.rstrip(os.sep)) or v.real_root
-    data = fulltext.map_text(rows, root_name, sub=sub, per=per,
+        sub_for_text = sub_norm
+    data = fulltext.map_text(rows, root_name, sub=sub_for_text, per=per,
                              depth=depth, budget=budget)
     with _lock:
-        _map_cache[v.vid] = {"key": key, "data": data}
+        _map_cache[ck] = {"db_key": db_key, "data": data}
+        _map_cache.move_to_end(ck)
+        while len(_map_cache) > _MAP_CACHE_MAX:
+            _map_cache.popitem(last=False)
     return data
 
 
@@ -4477,7 +4694,9 @@ def ext_open(req: dict):
 def ext_doc(query):
     """按 id 读那份库外 md 的原文。只读。"""
     eid = (query.get("id") or [""])[0]
-    ent = _ext_docs.get(eid)
+    with _lock:
+        ent = _ext_docs.get(eid)
+        ent = dict(ent) if ent else None
     if not ent:
         return _bad(T("这份没登记过，重新拖一次"))
     try:
@@ -4499,7 +4718,9 @@ def ext_asset(query):
     """
     eid = (query.get("id") or [""])[0]
     rel = (query.get("rel") or [""])[0]
-    ent = _ext_docs.get(eid)
+    with _lock:
+        ent = _ext_docs.get(eid)
+        ent = dict(ent) if ent else None
     if not ent:
         return None, T("这份没登记过，重新拖一次")
     if not rel or "\x00" in rel or os.path.isabs(rel):
@@ -4542,11 +4763,18 @@ def ext_asset(query):
 # 缓存目录**，库里一个字节都不碰。抽字体这一路整个包在 try 里：字体是锦上添花，
 # 出什么岔子都只该退化成「没有这个字体」，不能把服务带下去。
 
-# 跟着 --support-dir 走（默认值跟以前一样是 ~/Library/Application Support/AMNote/
-# fonts）：测试时把支撑目录挪去 scratch，字体缓存不能还留在用户真正那一份里。
-FONT_CACHE_DIR = os.path.join(SUPPORT_DIR, "fonts")
-PMING_TTF = os.path.join(FONT_CACHE_DIR, "PMingLiU.ttf")
-PMING_JSON = os.path.join(FONT_CACHE_DIR, "PMingLiU.json")   # 来源路径＋大小＋mtime
+# 跟着 --support-dir 动态走（与 profile_path / avatar_path 同理）：
+# 命令行解析修改 SUPPORT_DIR 后，字体缓存目录同步指向新的支撑目录，绝不落回默认路径。
+def font_cache_dir():
+    return os.path.join(SUPPORT_DIR, "fonts")
+
+
+def pming_ttf_path():
+    return os.path.join(font_cache_dir(), "PMingLiU.ttf")
+
+
+def pming_json_path():
+    return os.path.join(font_cache_dir(), "PMingLiU.json")   # 来源路径＋大小＋mtime
 
 # 查找顺序（5.5 契约 §5）：用户字体 → 系统字体 → 从 Office 包里借。每一档里
 # 先看独立的 PMingLiU.ttf，再看 mingliu.ttc；文件名不分大小写。
@@ -4786,10 +5014,10 @@ def _cache_ok(src_path: str) -> bool:
     自动重抽一遍。
     """
     try:
-        with open(PMING_JSON, encoding="utf-8") as f:
+        with open(pming_json_path(), encoding="utf-8") as f:
             side = json.load(f)
         st = os.stat(src_path)
-        out = os.stat(PMING_TTF)
+        out = os.stat(pming_ttf_path())
     except (OSError, ValueError):
         return False
     return (side.get("来源") == src_path
@@ -4811,27 +5039,30 @@ def pmingliu_file():
     if idx == -1:                                # 盘上本来就是独立的一份
         return path
     with _extract_lock:
+        ttf_path = pming_ttf_path()
+        json_path = pming_json_path()
+        cache_dir = font_cache_dir()
         try:
             if _cache_ok(path):
-                return PMING_TTF
+                return ttf_path
             blob = _extract_pmingliu(path, idx)
             st = os.stat(path)
-            os.makedirs(FONT_CACHE_DIR, exist_ok=True)
-            tmp = PMING_TTF + ".tmp"
+            os.makedirs(cache_dir, exist_ok=True)
+            tmp = ttf_path + ".tmp"
             with open(tmp, "wb") as f:
                 f.write(blob)
-            os.replace(tmp, PMING_TTF)
-            with open(PMING_JSON, "w", encoding="utf-8") as f:
+            os.replace(tmp, ttf_path)
+            with open(json_path, "w", encoding="utf-8") as f:
                 json.dump({"来源": path, "大小": st.st_size,
                            "改于": round(st.st_mtime, 3),
                            "字节": len(blob), "面": idx},
                           f, ensure_ascii=False, indent=2)
-            return PMING_TTF
+            return ttf_path
         except Exception as e:
             print(f"抽新细明体失败（{path}）：{type(e).__name__}: {e}",
                   file=sys.stderr, flush=True)
             try:
-                os.remove(PMING_TTF + ".tmp")
+                os.remove(ttf_path + ".tmp")
             except OSError:
                 pass
             return ""
@@ -5080,7 +5311,7 @@ class Handler(SimpleHTTPRequestHandler):
         elif route.startswith("/__agent_setup"):
             self._json(json.dumps(agent_setup_view(), ensure_ascii=False))
         elif route.startswith("/__tree"):
-            self._json(json.dumps(tree_view(), ensure_ascii=False))
+            self._json(tree_view_json())
         elif route.startswith("/__config"):
             # `?nb=名字` 选哪一本的配置，不给就是主笔记本；**名字写错不回落**
             v, err = nb_arg((self._q().get("nb") or [""])[0])
