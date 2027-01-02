@@ -1,20 +1,26 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-AM·Note · 打包成 macOS 应用  (v3, 2026-08-25)
+AM·Note · 打包成 macOS 应用  (v4)
 
-把 `app_shell.m` 编成 `AM·Note.app`，那是唯一的日常入口：点开就起服务、开窗口。
-Python 脚本和模板打进 bundle，app 可以放到任意位置。
+把 `app_shell.m` 与 Rust 原生引擎 `amnote-core` 编成双架构通用的 `AM·Note.app`，
+那是唯一的日常入口：点开就起服务、开窗口。灰度期同时保留 Python 后端脚本作为应急备胎。
 
 用法：
-    python3 build_app.py                  # 打包到仓库 dist/AM·Note.app
-    python3 build_app.py --sign "证书名"   # 用自签证书签，权限能跨重新打包保留
-    python3 build_app.py --dest DIR       # 指定输出目录，验收时先往临时目录丢
-    python3 build_app.py --export-icons D # 顺带把 192/512 png 导到目录 D
+    python3 build_app.py                         # 打包到仓库 dist/AM·Note.app
+    python3 build_app.py --sign "证书名"          # 用自签证书签，权限能跨重新打包保留
+    python3 build_app.py --dest DIR              # 指定输出目录，验收时先往临时目录丢
+    python3 build_app.py --arch universal|host   # 目标架构（默认 universal 双架构）
+    python3 build_app.py --rust-bin PATH         # 直接打入已编好的 amnote-core
+    python3 build_app.py --python-only           # 跳过 Rust 引擎，仅打 Python 后端
+    python3 build_app.py --no-python-fallback    # 不打入 Python 应急备胎脚本
+    python3 build_app.py --export-icons D        # 顺带把 192/512 png 导到目录 D
 """
 
+import argparse
 import os
 import plistlib
+import platform
 import shutil
 import subprocess
 import sys
@@ -306,16 +312,20 @@ NATIVE_SRC = "app_shell.m"
 # 5.18.2 = Conflict banner names its note, safer conflict choices, CRLF kept, and index/checkbox fixes.
 # 5.18.1 = Dock icon stays the closed-app size for purple, green, and blue.
 # 5.18.0 = Coordinated color themes, adaptive app icon, and refined Settings.
+# 6.0.0 = Native Rust backend engine (amnote-core, universal arm64 + x86_64, zero-Python launch,
+#         macOS FSEvents realtime sync, 2-gram Chinese full-text search, instant CLI/MCP with
+#         AMNOTE_BACKEND=python fallback) and Markdown table viewer/editor workbench (expandable
+#         sheet modal, sticky header & frozen columns, in-table search/sort, lossless editing).
 # 5.22.0 = Top-layout UI/UX polish: tab sizing and close-button cleanup, banner/findbar alignment,
 #          full-text Cmd+K and rebuilt search results, unified outline/related floating cards,
 #          reading/editing context tools and diff views, and top-tab Settings redesign.
 # 5.21.0 = Improve performance, editor reliability, multi-window shell, and appearance controls.
-NATIVE_VERSION = ("5.22.0", "75")
+NATIVE_VERSION = ("6.0.0", "76")
 MIN_MACOS = "12.0"
 
 
-def compile_native(dest_exe):
-    """把 app_shell.m 编成 Contents/MacOS 下的二进制。
+def compile_native(dest_exe, universal=True):
+    """把 app_shell.m 编成 Contents/MacOS 下的二进制（默认 arm64 + x86_64 通用二进制）。
 
     （UserNotifications 那一条 2026-08-25 去掉了：通知是给收件箱未读数用的，那一屏撤了。）
     -mmacosx-version-min 跟 Info.plist 的 LSMinimumSystemVersion 对齐，
@@ -326,20 +336,155 @@ def compile_native(dest_exe):
         raise SystemExit(f"找不到 {src}：原生壳的源码没了，恢复 {NATIVE_SRC} 再打包。")
     # -I HERE：app_shell.m 里 `#import "app_shell_i18n.h"` 找的是同目录那份。
     # 引号形式本来就先看源文件所在目录，这条是明写一遍，免得以后换调用方式踩空。
+    base_flags = [
+        "-fobjc-arc", "-fmodules", "-Wall", "-O2",
+        f"-mmacosx-version-min={MIN_MACOS}",
+        "-I", HERE,
+        "-framework", "AppKit", "-framework", "WebKit",
+    ]
+    if universal:
+        arm64_exe = f"{dest_exe}.arm64"
+        x86_64_exe = f"{dest_exe}.x86_64"
+        try:
+            subprocess.run(
+                ["clang", "-arch", "arm64", *base_flags, src, "-o", arm64_exe],
+                check=True)
+            subprocess.run(
+                ["clang", "-arch", "x86_64", *base_flags, src, "-o", x86_64_exe],
+                check=True)
+            subprocess.run(
+                ["lipo", "-create", arm64_exe, x86_64_exe, "-output", dest_exe],
+                check=True)
+            return "universal (arm64 + x86_64)"
+        except (subprocess.CalledProcessError, FileNotFoundError) as e:
+            raise SystemExit(
+                f"双架构原生壳编译失败（{e}）。\n"
+                "请确认已安装支持 arm64 与 x86_64 的 Xcode Command Line Tools（clang / lipo），"
+                "或如只需本机单架构，请显式传入 --arch host。"
+            )
+        finally:
+            for tmp in (arm64_exe, x86_64_exe):
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+
+    subprocess.run(["clang", *base_flags, src, "-o", dest_exe], check=True)
+    return f"host ({platform.machine()})"
+
+
+RUST_TARGETS_UNIVERSAL = ("aarch64-apple-darwin", "x86_64-apple-darwin")
+
+
+def _find_cargo_env():
+    """定位 cargo / rustup 并构造带 PATH 与 MACOSX_DEPLOYMENT_TARGET 的环境字典。"""
+    env = os.environ.copy()
+    cargo_bin_dir = os.path.expanduser("~/.cargo/bin")
+    path_parts = env.get("PATH", "").split(os.pathsep) if env.get("PATH") else []
+    if os.path.isdir(cargo_bin_dir) and cargo_bin_dir not in path_parts:
+        env["PATH"] = cargo_bin_dir + (os.pathsep + env["PATH"] if env.get("PATH") else "")
+    env.setdefault("MACOSX_DEPLOYMENT_TARGET", MIN_MACOS)
+    cargo = shutil.which("cargo", path=env["PATH"])
+    rustup = shutil.which("rustup", path=env["PATH"])
+    return cargo, rustup, env
+
+
+def _installed_rust_targets(rustup, env):
+    if not rustup:
+        return set()
+    try:
+        r = subprocess.run(
+            [rustup, "target", "list", "--installed"],
+            env=env, check=True, capture_output=True, text=True)
+        return {line.strip() for line in r.stdout.splitlines() if line.strip()}
+    except Exception:
+        return set()
+
+
+def build_or_copy_rust_core(res_dir, rust_bin=None, universal=True):
+    """构建或复制 Rust 原生引擎 `amnote-core` 到 Contents/Resources/amnote-core。"""
+    dst = os.path.join(res_dir, "amnote-core")
+    if rust_bin:
+        src = os.path.abspath(os.path.expanduser(rust_bin))
+        if not os.path.isfile(src):
+            raise SystemExit(f"找不到 --rust-bin 指定的可执行文件：{src}")
+        shutil.copy2(src, dst)
+        os.chmod(dst, 0o755)
+        return f"外部预编译 ({src})"
+
+    rust_dir = os.path.abspath(os.path.join(HERE, "..", "rust"))
+    manifest = os.path.join(rust_dir, "Cargo.toml")
+    if not os.path.isfile(manifest):
+        raise SystemExit(
+            f"找不到 Rust 工程清单：{manifest}（如仅打 Python 包，请传 --python-only）")
+
+    cargo, rustup, env = _find_cargo_env()
+    if not cargo:
+        raise SystemExit(
+            "找不到 cargo（已检查 PATH 与 ~/.cargo/bin/cargo）。"
+            "请先安装 Rust 工具链，或传 --rust-bin / --python-only。")
+
+    if universal:
+        installed = _installed_rust_targets(rustup, env)
+        missing_targets = [t for t in RUST_TARGETS_UNIVERSAL if t not in installed]
+        if missing_targets:
+            install_cmd = "rustup target add " + " ".join(missing_targets)
+            if not rustup:
+                lead = (
+                    "未找到 rustup，无法核验或安装双架构 Rust target"
+                    f"（需要 {', '.join(RUST_TARGETS_UNIVERSAL)}）。"
+                )
+            else:
+                lead = f"缺少双架构 Rust target：{', '.join(missing_targets)}。"
+            raise SystemExit(
+                f"{lead}\n"
+                f"请先运行：{install_cmd}\n"
+                "或如只需本机单架构，请显式传入 --arch host（也可传 --rust-bin 使用预编译产物）。"
+            )
+        slices = []
+        for target in RUST_TARGETS_UNIVERSAL:
+            try:
+                subprocess.run(
+                    [cargo, "build", "--release", "--bin", "amnote-core", "--target", target],
+                    cwd=rust_dir, env=env, check=True)
+            except (subprocess.CalledProcessError, FileNotFoundError) as e:
+                raise SystemExit(
+                    f"Rust 跨架构编译失败（target={target}：{e}）。\n"
+                    f"请检查工具链（可尝试 rustup target add {target}），"
+                    "或如只需本机单架构，请显式传入 --arch host。"
+                )
+            one = os.path.join(rust_dir, "target", target, "release", "amnote-core")
+            if not os.path.isfile(one):
+                raise SystemExit(f"Rust 编译完成但未生成产物：{one}")
+            slices.append(one)
+        try:
+            subprocess.run(["lipo", "-create", *slices, "-output", dst], check=True)
+        except (subprocess.CalledProcessError, FileNotFoundError) as e:
+            raise SystemExit(
+                f"合并双架构 Rust 引擎失败（lipo：{e}）。\n"
+                "请确认已安装 Xcode Command Line Tools，或如只需本机单架构，请显式传入 --arch host。"
+            )
+        os.chmod(dst, 0o755)
+        return "cargo universal (aarch64 + x86_64)"
+
     subprocess.run(
-        ["clang", "-fobjc-arc", "-fmodules", "-Wall", "-O2",
-         f"-mmacosx-version-min={MIN_MACOS}",
-         "-I", HERE,
-         "-framework", "AppKit", "-framework", "WebKit",
-         src, "-o", dest_exe],
-        check=True)
+        [cargo, "build", "--release", "--bin", "amnote-core"],
+        cwd=rust_dir, env=env, check=True)
+    built = os.path.join(rust_dir, "target", "release", "amnote-core")
+    if not os.path.isfile(built):
+        raise SystemExit(f"Rust 编译完成但未生成产物：{built}")
+    shutil.copy2(built, dst)
+    os.chmod(dst, 0o755)
+    return f"cargo host ({platform.machine()})"
 
 
-RESOURCE_FILES = (
+# Python 应急备胎脚本（灰度期默认一并打入，可通过 AMNOTE_BACKEND=python 瞬切回退）
+PYTHON_FALLBACK_FILES = (
     "portal_server.py",
     "portal_i18n.py",
     "fulltext.py",
     "amnote_cli.py",
+)
+
+STATIC_RESOURCE_FILES = (
     "template.html",
     "icon-192.png",
     "icon-512.png",
@@ -354,6 +499,8 @@ RESOURCE_FILES = (
     "file-md-blue.png",
     "file-html-blue.png",
 )
+
+RESOURCE_FILES = PYTHON_FALLBACK_FILES + STATIC_RESOURCE_FILES
 
 # 命令行包装脚本。**可执行位要留住**：`~/.local/bin/amnote` 是一条指到它的
 # 符号链接（/__agent_setup 的 cli 动作建的），丢了 +x 那条链接就跑不起来。
@@ -398,10 +545,11 @@ OPTIONAL_RESOURCE_FILES = (
 )
 
 
-def copy_resources(res_dir):
-    """把 Python 服务、模板、词典和说明打进 Contents/Resources/，app 才能放到任意位置。"""
+def copy_resources(res_dir, include_python_fallback=True):
+    """把静态模板、词典、说明以及（灰度期）Python 备胎脚本打进 Contents/Resources/。"""
     missing = []
-    for name in RESOURCE_FILES:
+    files = RESOURCE_FILES if include_python_fallback else STATIC_RESOURCE_FILES
+    for name in files:
         src = os.path.join(HERE, name)
         if not os.path.exists(src):
             missing.append(src)
@@ -480,18 +628,26 @@ def write_lprojs(res_dir):
 
 def codesign_app(app, identity="-"):
     """
-    签名。默认 ad-hoc（identity="-"），因为钥匙串里现在一个可用身份都没有
-    （`security find-identity -v -p codesigning` 返回 0 valid identities）。
+    签名（由内而外）。先签包内嵌套的原生可执行文件 `Contents/Resources/amnote-core`，
+    再签整个 `.app` bundle，确保 `codesign --verify --deep --strict` 通过。
 
+    默认 ad-hoc（identity="-"），因为钥匙串里可能没有可用的代码签名身份。
     ad-hoc 的代价：TCC 授权是按 cdhash 记的，重新编译 cdhash 就变，桌面读取权限
     要重给一次。想让授权跨重新打包保留，得在钥匙串访问里自建一张「代码签名」证书，
-    然后 `python3 build_app.py --native --sign "证书名"`——那种情况 TCC 按签名身份
+    然后 `python3 build_app.py --sign "证书名"`——那种情况 TCC 按签名身份
     ＋ bundle id 记，重编不掉权限。
     """
+    rust_core = os.path.join(app, "Contents", "Resources", "amnote-core")
+    if os.path.isfile(rust_core):
+        subprocess.run(["codesign", "--force", "--sign", identity, rust_core], check=True)
     subprocess.run(["codesign", "--force", "--sign", identity, app], check=True)
 
 
-def build_native(dest_dir, identity="-"):
+def build_native(dest_dir, identity="-", universal=True, rust_bin=None,
+                 python_only=False, include_python_fallback=True):
+    if python_only and not include_python_fallback:
+        raise SystemExit("--python-only 与 --no-python-fallback 不能同时启用。")
+    os.makedirs(dest_dir, exist_ok=True)
     app = os.path.join(dest_dir, f"{APP_NAME}.app")
     shutil.rmtree(app, ignore_errors=True)
     macos = os.path.join(app, "Contents", "MacOS")
@@ -500,8 +656,11 @@ def build_native(dest_dir, identity="-"):
     os.makedirs(res)
 
     icon_from = make_icns(os.path.join(res, "icon.icns"))
-    compile_native(os.path.join(macos, APP_NAME))
-    copy_resources(res)
+    shell_arch = compile_native(os.path.join(macos, APP_NAME), universal=universal)
+    copy_resources(res, include_python_fallback=include_python_fallback)
+    rust_from = None
+    if not python_only:
+        rust_from = build_or_copy_rust_core(res, rust_bin=rust_bin, universal=universal)
     write_lprojs(res)
 
     with open(os.path.join(app, "Contents", "Info.plist"), "wb") as f:
@@ -572,23 +731,81 @@ def build_native(dest_dir, identity="-"):
     codesign_app(app, identity)
     subprocess.run(["touch", app], check=False)
     print(f"图标来源：{icon_from}")
+    print(f"原生壳架构：{shell_arch}")
+    print(f"原生引擎：{rust_from or '未打入（--python-only）'}")
+    print(f"Python 备胎：{'保留' if include_python_fallback else '已裁剪'}")
     return app
 
 
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="build_app.py",
+        description="打包 AM·Note.app（支持双架构通用二进制与内置 Rust 原生引擎）。",
+    )
+    parser.add_argument(
+        "--dest",
+        default=None,
+        help="输出目录（默认仓库根目录下的 dist/）",
+    )
+    parser.add_argument(
+        "--sign",
+        default="-",
+        help="代码签名身份（默认 ad-hoc '-'）",
+    )
+    parser.add_argument(
+        "--arch",
+        choices=("universal", "host"),
+        default="universal",
+        help="构建架构：universal（arm64 + x86_64，默认）或 host（仅本机）",
+    )
+    parser.add_argument(
+        "--rust-bin",
+        default=None,
+        help="直接使用指定路径的预编译 amnote-core，跳过本次 cargo build",
+    )
+    parser.add_argument(
+        "--python-only",
+        action="store_true",
+        help="跳过 Rust 引擎，仅打包 Python 后端",
+    )
+    parser.add_argument(
+        "--no-python-fallback",
+        action="store_true",
+        help="不打入 Python 应急备胎脚本（仅在使用 Rust 引擎时允许）",
+    )
+    parser.add_argument(
+        "--export-icons",
+        default=None,
+        metavar="DIR",
+        help="仅导出 192/512 PNG 图标到指定目录后退出",
+    )
+    parser.add_argument(
+        "--native",
+        action="store_true",
+        help=argparse.SUPPRESS,
+    )
+    return parser.parse_args(argv)
+
+
 if __name__ == "__main__":
-    if "--export-icons" in sys.argv:
-        d = sys.argv[sys.argv.index("--export-icons") + 1]
-        for p in export_icons(d):
+    args = parse_args()
+    if args.export_icons:
+        for p in export_icons(args.export_icons):
             print(f"已导出 {p}")
         sys.exit(0)
 
-    if "--dest" in sys.argv:
-        dest = sys.argv[sys.argv.index("--dest") + 1]
-    else:
-        dest = os.path.abspath(os.path.join(HERE, "..", "dist"))
+    dest = (os.path.abspath(os.path.expanduser(args.dest))
+            if args.dest
+            else os.path.abspath(os.path.join(HERE, "..", "dist")))
 
-    ident = (sys.argv[sys.argv.index("--sign") + 1] if "--sign" in sys.argv else "-")
-    p = build_native(dest, ident)
+    p = build_native(
+        dest,
+        identity=args.sign,
+        universal=(args.arch == "universal"),
+        rust_bin=args.rust_bin,
+        python_only=args.python_only,
+        include_python_fallback=(not args.no_python_fallback),
+    )
     print(f"已生成 {p}")
     print("这是日常入口：点开就起服务、开窗口。")
     print("关窗口只关窗口，服务和菜单栏图标留着（双击一份 md 会把窗口弹回来）；")

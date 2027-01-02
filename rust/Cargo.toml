@@ -1,0 +1,44 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/core-i18n",
+    "crates/core-fs",
+    "crates/core-extract",
+    "crates/core-index",
+    "crates/core-server",
+    "crates/amnote-bin",
+]
+
+[workspace.package]
+version = "6.0.0"
+edition = "2021"
+
+[workspace.dependencies]
+aes-gcm = "0.10"
+axum = "0.8"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+clap = { version = "4", features = ["derive"] }
+crc32fast = "1"
+csv = "1"
+libc = "0.2"
+mime_guess = "2"
+notify = "7"
+percent-encoding = "2"
+quick-xml = "0.37"
+rand = "0.8"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["native-tls", "blocking", "json"] }
+rusqlite = { version = "0.32", features = ["bundled", "modern_sqlite"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync", "io-util"] }
+unicode-normalization = "0.1"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

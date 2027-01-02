@@ -306,7 +306,49 @@ static BOOL notebooksPersistent(void) {
     return vaultPathArg().length == 0;
 }
 
-/// 工具目录：优先 bundle Resources 里的 portal_server.py；开发时再找源码 src。
+/// 检查路径是否是普通文件且具备可执行权限（排除目录：POSIX 下目录也有 +x）。
+static BOOL isExecutableFile(NSString *path) {
+    if (!path.length) return NO;
+    BOOL isDir = NO;
+    if (![NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&isDir] || isDir) {
+        return NO;
+    }
+    return access(path.fileSystemRepresentation, X_OK) == 0;
+}
+
+/// 后端显式覆盖：优先读取易失参数域 `-AMNBackend`，其次环境变量 `AMNOTE_BACKEND`。
+/// 只支持 `"rust"` / `"python"`（忽略大小写与首尾空白），绝不写入持久 defaults。
+static NSString *requestedBackend(void) {
+    NSString *raw = argDomainString(@"AMNBackend");
+    if (!raw.length) {
+        raw = NSProcessInfo.processInfo.environment[@"AMNOTE_BACKEND"];
+    }
+    if (!raw.length) return nil;
+    NSString *norm = [[raw stringByTrimmingCharactersInSet:
+                       NSCharacterSet.whitespaceAndNewlineCharacterSet] lowercaseString];
+    if ([norm isEqualToString:@"rust"] || [norm isEqualToString:@"python"]) return norm;
+    return nil;
+}
+
+/// 工具目录下的 Rust 原生引擎路径（不存在或不可执行时返回 nil）。
+static NSString *rustCorePathInTools(NSString *toolsDir) {
+    if (!toolsDir.length) return nil;
+    NSString *p = [toolsDir stringByAppendingPathComponent:@"amnote-core"];
+    return isExecutableFile(p) ? p : nil;
+}
+
+/// 本次启动是否走 Rust 原生引擎：
+///   · 显式要求 `"python"` → NO（走 Python 回退路径）；
+///   · 显式要求 `"rust"` → YES；
+///   · 默认模式 → 工具目录内存在可执行 `amnote-core` 则 YES，否则自动回落 Python。
+static BOOL shouldUseRustBackend(NSString *toolsDir) {
+    NSString *req = requestedBackend();
+    if ([req isEqualToString:@"python"]) return NO;
+    if ([req isEqualToString:@"rust"]) return YES;
+    return rustCorePathInTools(toolsDir) != nil;
+}
+
+/// 工具目录：优先 bundle Resources 里的 amnote-core 或 portal_server.py；开发时再找源码 src。
 static NSString *locateTools(void) {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSMutableArray<NSString *> *cands = [NSMutableArray array];
@@ -324,7 +366,10 @@ static NSString *locateTools(void) {
         [cands addObject:cwd];
     }
     for (NSString *c in cands) {
-        if ([fm fileExistsAtPath:[c stringByAppendingPathComponent:@"portal_server.py"]]) return c;
+        if (isExecutableFile([c stringByAppendingPathComponent:@"amnote-core"]) ||
+            [fm fileExistsAtPath:[c stringByAppendingPathComponent:@"portal_server.py"]]) {
+            return c;
+        }
     }
     return nil;
 }
@@ -472,11 +517,27 @@ static NSString *notebooksFileForRoot(NSString *root) {
     return notebooksFilePath();
 }
 
-/// 交给 portal_server.py 的整串参数。抽成纯函数是为了 `-AMNDumpArgs` 能在
-/// **不起服务**的前提下把拼装验一遍（「只给 -AMNVaultPath」那条分支真跑会碰用户的支撑目录）。
+/// 交给服务子进程的整串参数（Rust 引擎或 Python 备胎）。抽成纯函数是为了 `-AMNDumpArgs`
+/// 能在**不起服务**的前提下把拼装验一遍（「只给 -AMNVaultPath」那条分支真跑会碰用户的支撑目录）。
 /// `--root` 在有列表时只起首启／升级的种子作用（契约 §6.2）。
-static NSArray<NSString *> *portalArgs(NSString *vaultPath, NSString *notebooksFile) {
-    NSMutableArray<NSString *> *a = [NSMutableArray arrayWithObject:@"portal_server.py"];
+static NSArray<NSString *> *portalArgsForBackend(BOOL useRust,
+                                                 NSString *toolsDir,
+                                                 NSString *vaultPath,
+                                                 NSString *notebooksFile) {
+    NSMutableArray<NSString *> *a = [NSMutableArray array];
+    if (useRust) {
+        [a addObject:@"serve"];
+        if (toolsDir.length) {
+            [a addObject:@"--resources-dir"];
+            [a addObject:toolsDir];
+        }
+        [a addObject:@"--support-dir"];
+        [a addObject:supportDir()];
+        [a addObject:@"--token-file"];
+        [a addObject:tokenFilePath()];
+    } else {
+        [a addObject:@"portal_server.py"];
+    }
     if (notebooksFile.length) {
         [a addObject:@"--notebooks-file"];
         [a addObject:notebooksFile];
@@ -492,16 +553,21 @@ static NSArray<NSString *> *portalArgs(NSString *vaultPath, NSString *notebooksF
     return a;
 }
 
-/// `-AMNDumpArgs 1`：把这次启动算出来的支撑目录、库根和子进程参数打到 stdout。
+/// `-AMNDumpArgs 1`：把这次启动算出来的后端模式、支撑目录、库根和子进程参数打到 stdout。
 /// 不起服务、不建窗口、不写端口文件、不建占位空根（serviceRootCreating(NO)）——
 /// 唯一会落地的是 `-AMNSupportDir` 指的那个目录本身（supportDir() 顺手建）。
-/// 验收「参数拼装」专用。
+/// 验收「参数拼装」与双轨切换专用。
 static void amnDumpLaunchArgs(void) {
     NSString *tools = locateTools();
     NSString *root  = serviceRootCreating(NO);
     NSString *nb    = notebooksFileForRoot(root);
+    BOOL useRust    = shouldUseRustBackend(tools);
+    NSString *exe   = useRust ? rustCorePathInTools(tools) : pickPython();
+    NSArray<NSString *> *args = portalArgsForBackend(useRust, tools, root, nb);
     NSString *none  = @"（未给）";
     printf("# AMNDumpArgs\n");
+    printf("backend        = %s\n", useRust ? "rust" : "python");
+    printf("executable     = %s\n", (exe ?: none).UTF8String);
     printf("toolsDir       = %s\n", (tools ?: none).UTF8String);
     printf("supportDir     = %s\n", supportDir().UTF8String);
     printf("-AMNSupportDir = %s\n", (supportDirArg() ?: none).UTF8String);
@@ -513,8 +579,7 @@ static void amnDumpLaunchArgs(void) {
     printf("notebooksFile  = %s\n", (nb ?: @"（不传）").UTF8String);
     printf("portFile       = %s\n", portFilePath().UTF8String);
     printf("tokenFile      = %s\n", tokenFilePath().UTF8String);
-    printf("argv           = %s\n",
-           [portalArgs(root, nb) componentsJoinedByString:@" "].UTF8String);
+    printf("argv           = %s\n", [args componentsJoinedByString:@" "].UTF8String);
     fflush(stdout);
 }
 
@@ -1208,35 +1273,64 @@ static void amnInstallDrainHandler(NSFileHandle *rh) {
 }
 
 - (BOOL)spawnAndReturnError:(NSString **)errOut {
-    // 设计约束 6：fork 之前先验一遍解释器真能跑。这一句挪不到别处——
-    // 放到 fork 之后就变成「25 秒没报出端口号」，用户看不出是缺 Python。
-    NSString *py = pickRunnablePython();
-    if (!py) {
-        if (errOut) *errOut = [NSString stringWithFormat:
-            L(@"这台电脑缺 Python 运行环境\n\n"
-               "Python 随 Xcode 命令行工具提供。在终端运行\n\n"
-               "    xcode-select --install\n\n"
-               "装好后重新打开 AM·Note。\n\n试过这几个位置：\n%@"),
-            [pythonCandidates() componentsJoinedByString:@"\n"]];
-        return NO;
-    }
-
     if (!self.vaultPath.length) {
         if (errOut) *errOut = L(@"还没有选择文件夹");
         return NO;
     }
 
+    BOOL useRust = shouldUseRustBackend(self.toolsDir);
+    NSString *exe = nil;
+    if (useRust) {
+        // 原生引擎零 Python 依赖：不调 pickRunnablePython()，普通 Mac 永不触发 xcode-select 弹窗。
+        exe = rustCorePathInTools(self.toolsDir);
+        if (!exe) {
+            if (errOut) *errOut = [NSString stringWithFormat:
+                L(@"找不到原生服务引擎\n\n%@"),
+                [self.toolsDir stringByAppendingPathComponent:@"amnote-core"]];
+            return NO;
+        }
+    } else {
+        // --no-python-fallback 构建下若被强制切到 Python 后端，先验脚本存在再测解释器，
+        // 避免让 python3 吐原始 No such file，或在无 Python 机器上误报缺运行环境。
+        NSString *pyScript = [self.toolsDir stringByAppendingPathComponent:@"portal_server.py"];
+        BOOL isDir = NO;
+        if (![NSFileManager.defaultManager fileExistsAtPath:pyScript isDirectory:&isDir] || isDir) {
+            if (errOut) *errOut = [NSString stringWithFormat:
+                L(@"当前构建未包含 Python 备胎脚本（portal_server.py）\n\n"
+                   "请移除 AMNOTE_BACKEND=python 或 -AMNBackend python 后重试。\n\n%@"),
+                pyScript];
+            return NO;
+        }
+        // 设计约束 6：fork 之前先验一遍解释器真能跑。这一句挪不到别处——
+        // 放到 fork 之后就变成「25 秒没报出端口号」，用户看不出是缺 Python。
+        exe = pickRunnablePython();
+        if (!exe) {
+            if (errOut) *errOut = [NSString stringWithFormat:
+                L(@"这台电脑缺 Python 运行环境\n\n"
+                   "Python 随 Xcode 命令行工具提供。在终端运行\n\n"
+                   "    xcode-select --install\n\n"
+                   "装好后重新打开 AM·Note。\n\n试过这几个位置：\n%@"),
+                [pythonCandidates() componentsJoinedByString:@"\n"]];
+            return NO;
+        }
+    }
+
     NSTask *t = [NSTask new];
-    t.executableURL = [NSURL fileURLWithPath:py];
-    t.arguments = portalArgs(self.vaultPath, self.notebooksFile);
+    t.executableURL = [NSURL fileURLWithPath:exe];
+    t.arguments = portalArgsForBackend(useRust, self.toolsDir, self.vaultPath, self.notebooksFile);
     t.currentDirectoryURL = [NSURL fileURLWithPath:self.toolsDir];
     // 起服务的参数留一行日志：多笔记本之后「这次到底挂了哪些根、持不持久」
     // 是排查串库／列表没写回的第一现场。
-    NSLog(@"[AM·Note] 起服务：%@", [t.arguments componentsJoinedByString:@" "]);
+    NSLog(@"[AM·Note] 起服务（%@）：%@ %@",
+          useRust ? @"rust" : @"python",
+          exe.lastPathComponent,
+          [t.arguments componentsJoinedByString:@" "]);
 
     NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
-    env[@"PYTHONUNBUFFERED"] = @"1";   // 不然第一行端口号会卡在缓冲区里
-    env[@"PYTHONIOENCODING"] = @"utf-8";
+    if (!useRust) {
+        env[@"PYTHONUNBUFFERED"] = @"1";   // 不然第一行端口号会卡在缓冲区里
+        env[@"PYTHONIOENCODING"] = @"utf-8";
+    }
     env[@"AMNOTE_VAULT"] = self.vaultPath;
     env[@"AMN_TOKEN_FILE"] = tokenFilePath();
     env[@"AMNOTE_PORT_FILE"] = portFilePath();
@@ -1333,8 +1427,15 @@ static void amnInstallDrainHandler(NSFileHandle *rh) {
     NSError *le = nil;
     if (![t launchAndReturnError:&le]) {
         [self closePipes];
-        if (errOut) *errOut = [NSString stringWithFormat:L(@"python3 启动失败\n\n%@\n%@"),
-                               py, le.localizedDescription];
+        if (errOut) {
+            if (useRust) {
+                *errOut = [NSString stringWithFormat:L(@"amnote-core 启动失败\n\n%@\n%@"),
+                           exe, le.localizedDescription];
+            } else {
+                *errOut = [NSString stringWithFormat:L(@"python3 启动失败\n\n%@\n%@"),
+                           exe, le.localizedDescription];
+            }
+        }
         return NO;
     }
     [_lock lock];
@@ -4581,6 +4682,11 @@ static NSString *AMNRewriteDataURIs(NSString *html, NSMutableArray *outFiles) {
 - (void)serviceInfo:(id)s {
     // 从状态栏菜单点进来时 app 可能不在前台，不先激活的话这个 modal 会藏在别人后面
     [NSApp activateIgnoringOtherApps:YES];
+    NSString *tools = locateTools();
+    BOOL useRust = shouldUseRustBackend(tools);
+    NSString *runtimeDesc = useRust
+        ? (rustCorePathInTools(tools) ?: @"amnote-core")
+        : (pickPython() ?: L(@"无"));
     NSString *body = [NSString stringWithFormat:
         L(@"端口：%@\n进程：%@\n窗口：%@\n工具目录：%@\n解释器：%@"),
         _svc.port > 0 ? [NSString stringWithFormat:@"%ld", (long)_svc.port] : L(@"还没起来"),
@@ -4588,8 +4694,8 @@ static NSString *AMNRewriteDataURIs(NSString *html, NSMutableArray *outFiles) {
               : (_svc.adopted ? L(@"复用外部实例")
                               : [NSString stringWithFormat:@"PID %d", _svc.task.processIdentifier]),
         _win.isVisible ? L(@"开着") : L(@"关着（服务常驻，双击一份 md 会自己弹回来）"),
-        locateTools() ?: L(@"未找到"),
-        pickPython() ?: L(@"无")];
+        tools ?: L(@"未找到"),
+        runtimeDesc];
     NSAlert *a = [NSAlert new];
     a.messageText = L(@"服务信息");
     a.informativeText = body;

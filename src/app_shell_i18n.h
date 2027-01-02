@@ -104,6 +104,12 @@ static inline NSDictionary<NSString *, NSString *> *AMNDictEN(void) {
              "    xcode-select --install\n\n"
              "then open AM·Note again.\n\nLocations tried:\n%@",
         @"还没有选择文件夹": @"No folder chosen yet",
+        @"找不到原生服务引擎\n\n%@": @"Couldn't find the native service engine\n\n%@",
+        @"amnote-core 启动失败\n\n%@\n%@": @"Couldn't start amnote-core\n\n%@\n%@",
+        @"当前构建未包含 Python 备胎脚本（portal_server.py）\n\n"
+         "请移除 AMNOTE_BACKEND=python 或 -AMNBackend python 后重试。\n\n%@":
+            @"This build doesn't include the Python fallback script (portal_server.py)\n\n"
+             "Remove AMNOTE_BACKEND=python or -AMNBackend python and try again.\n\n%@",
         @"python3 启动失败\n\n%@\n%@": @"Couldn't start python3\n\n%@\n%@",
         @"服务 %.0f 秒内没有报出端口号\n\n%@":
             @"The service didn't report a port within %.0f seconds\n\n%@",
@@ -360,6 +366,12 @@ static inline NSDictionary<NSString *, NSString *> *AMNDictHK(void) {
              "    xcode-select --install\n\n"
              "裝好後重新打開 AM·Note。\n\n已試過這幾個位置：\n%@",
         @"还没有选择文件夹": @"還沒有選擇資料夾",
+        @"找不到原生服务引擎\n\n%@": @"找不到原生服務引擎\n\n%@",
+        @"amnote-core 启动失败\n\n%@\n%@": @"amnote-core 啟動失敗\n\n%@\n%@",
+        @"当前构建未包含 Python 备胎脚本（portal_server.py）\n\n"
+         "请移除 AMNOTE_BACKEND=python 或 -AMNBackend python 后重试。\n\n%@":
+            @"目前版本未包含 Python 備用腳本（portal_server.py）\n\n"
+             "請移除 AMNOTE_BACKEND=python 或 -AMNBackend python 後再試一次。\n\n%@",
         @"python3 启动失败\n\n%@\n%@": @"python3 啟動失敗\n\n%@\n%@",
         @"服务 %.0f 秒内没有报出端口号\n\n%@":
             @"服務在 %.0f 秒內沒有報出連接埠\n\n%@",

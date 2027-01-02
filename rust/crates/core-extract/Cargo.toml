@@ -1,0 +1,15 @@
+[package]
+name = "core-extract"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+aes-gcm.workspace = true
+base64.workspace = true
+csv.workspace = true
+quick-xml.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+zip.workspace = true
