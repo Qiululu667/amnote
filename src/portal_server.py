@@ -43,6 +43,7 @@ v24（5.6，个人资料 ＋ Agent 协作）加了三摊，都在下面各自的
     /__meta      一份文件的 路径 / 类型 / 标题 / 改于 / 大小。只读。
     /__raw       原样返回 md 源码，给随手记编辑器用。只读。
     /__changes   变更流水原文（按序号增量取）。开工快照也在用。只读。
+    /__archives  按路径列一份笔记在 .amnote/backups/ 里的留档列表。只读。
     /__archive   读一份 .amnote/backups/ 里的留档。只读。
     /__current   门户此刻开着哪份文件。只读（内存态）。
     /__pulse     全库指纹（文件数 ＋ 最新修改时间）。门户每 3 秒问一次。
@@ -1817,11 +1818,15 @@ def _rename_md(rel: str, new_rel: str):
     两步中间不能让别的请求在那个名字上建出一份来（rename 会把它盖掉）。这里不再拿锁
     ——锁不可重入，再拿一次就死锁了。
     """
-    new_rel = (new_rel or "").strip()
+    new_rel = (new_rel or "").strip() if isinstance(new_rel, str) else ""
     if not new_rel or new_rel == rel:
         return rel, ""
     if os.path.dirname(new_rel) != os.path.dirname(rel):
         return rel, T("只能改文件名")
+    # 仅大小写或 NFC/NFD 不同的重名一律先拦：macOS 默认大小写不敏感盘会当成同名已存在，
+    # 显式按 _fold 拦截可确保所有磁盘口径一致、不丢文件、不白动磁盘。
+    if _fold(new_rel) == _fold(rel):
+        return rel, T("同名文件已经有了")
     # 判路径也可能抛的不是 OSError：新名字里有孤立代理项（标题切在 emoji 中间），
     # realpath 抛 UnicodeEncodeError。冒到 do_POST 的兜底就成了「保存失败」——可正文
     # 已经写进去了，前端拿着过期的「基于」再存，就跟自己冲突。改不成名就不改，正文照算存上。
@@ -1835,21 +1840,32 @@ def _rename_md(rel: str, new_rel: str):
     except (OSError, ValueError) as e:            # UnicodeError 是 ValueError 的子类
         return rel, T("改名失败：{e}", e=e)
     try:
-        note_portal_write(new_rel)
-        # 旧名字在下一趟同步里是一条 removed。不记这一笔就落成「删除／外部」——
-        # 随手记写出 H1 自动改名，流水上会冒出一行「不是我干的」。
-        # 改名不动 mtime，所以走搬动表（note_portal_write 那张按 mtime 认领，对不上）。
-        fulltext.note_portal_move(rel, agent=cur_agent())
         # 两头都按目录 fd 从库根走（5.15 S 轮，见 _place）：判完之后父目录被换成链接，改名就做不成，
         # 不会把笔记挪到库外、也不会从库外挪进来
         with _place(src) as a, _place(dest) as b:
             try:
+                os.stat(b.name, dir_fd=b.dfd, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                return rel, T("同名文件已经有了")
+            # 确认目标位空缺后再记入活表与搬动表，失败时仅回收搬动表不污染活表
+            note_portal_write(new_rel)
+            # 旧名字在下一趟同步里是一条 removed，纯改名时新名字的 mtime 也没变（note_portal_write
+            # 按 mtime 认领对不上）。两边都走搬动表，同步时流水和来源才能准确认领为门户/Agent。
+            agent = cur_agent()
+            fulltext.note_portal_move(rel, agent=agent)
+            fulltext.note_portal_move(new_rel, agent=agent)
+            try:
                 os.rename(a.name, b.name, src_dir_fd=a.dfd, dst_dir_fd=b.dfd)
             except OSError as e:
+                fulltext.take_portal_move(rel)
+                fulltext.take_portal_move(new_rel)
                 raise _abs_err(e, {a.name: src}, {b.name: dest})
     except (OSError, ValueError) as e:
-        fulltext.take_portal_move(rel)            # 没改成，把刚记的那笔收回来
         return rel, T("改名失败：{e}", e=e)
+    with _lock:
+        _cache.pop(V().vid, None)
     return new_rel, ""
 
 
@@ -1905,20 +1921,46 @@ def _save_md(req, rel, full, body, force):
 
 def _save_md_at(req, rel, full, pl, body, force):
     try:
-        with _fdopen_read(_open_read(pl), encoding="utf-8") as f:
+        # newline="" 保留磁盘原始换行（含 CRLF/混合换行），避免纯改名或无改动保存误判为正文变化
+        with _fdopen_read(_open_read(pl), encoding="utf-8", newline="") as f:
             old = f.read()
     except (OSError, UnicodeDecodeError) as e:
         return _bad(T("读不了原文：{e}", e=e))
 
-    if old == body:
-        return {"ok": True, "结果": str(T("没有改动")), "路径": rel,
-                "字节": {"写前": len(old.encode()), "写后": len(old.encode())},
-                "改于": _mtime_at(pl), "未改": True}
+    raw_new = req.get("新路径")
+    new_rel = raw_new.strip() if isinstance(raw_new, str) else ""
+    pure_rename = bool(req.get("纯改名"))
 
-    # 编辑期间这份被别处改过（另一个标签、编辑器、外包脚本）→ 先拦一次，别默默盖掉
+    # 编辑期间这份被别处改过（另一个标签、编辑器、外包脚本）→ 先拦一次，别默默盖掉或静默改名
     based = (req.get("基于") or "").strip()
     now = _mtime_at(pl)
     clash = bool(based and based != now)
+
+    if pure_rename or old == body:
+        nbytes = len(old.encode("utf-8"))
+        if not new_rel or new_rel == rel:
+            return {"ok": True, "结果": str(T("没有改动")), "路径": rel,
+                    "字节": {"写前": nbytes, "写后": nbytes},
+                    "改于": now, "未改": True}
+        if clash and not force:
+            out = _bad(T("你打开编辑之后，这份在别处被改过（{now}）。继续保存会盖掉那次改动。",
+                         now=now))
+            out["需确认"] = True
+            return out
+        # 显式纯改名或正文未改动但带了新路径：直接在已持有的双路径 _md_lock 内纯改名，
+        # 覆盖 LF/CRLF/混合换行 100% 原字节无损、不篡改 mtime、不生成多余留档，失败明确返回错误。
+        renamed, err = _rename_md(rel, new_rel)
+        if err:
+            return _bad(err)
+        new_full, err2 = _edit_ok(renamed)
+        if err2 or not new_full:
+            new_full = os.path.realpath(os.path.join(V().root, renamed))
+        return {"ok": True, "结果": str(T("已保存")), "路径": renamed,
+                "字节": {"写前": nbytes, "写后": nbytes},
+                "备份": os.path.relpath(V().backup_dir, V().root).replace(os.sep, "/"),
+                "留档": "",
+                "改于": _mtime_of(new_full)}
+
     if clash and not force:
         out = _bad(T("你打开编辑之后，这份在别处被改过（{now}）。继续保存会盖掉那次改动。",
                      now=now))
@@ -1950,7 +1992,6 @@ def _save_md_at(req, rel, full, pl, body, force):
         return _bad(T("写失败：{e}", e=e))
 
     orig = full
-    new_rel = (req.get("新路径") or "").strip()
     if new_rel:
         rel, _ = _rename_md(rel, new_rel)
         full, err2 = _edit_ok(rel)
@@ -1958,7 +1999,7 @@ def _save_md_at(req, rel, full, pl, body, force):
             full = os.path.realpath(os.path.join(V().root, rel))
 
     return {"ok": True, "结果": str(T("已保存")), "路径": rel,
-            "字节": {"写前": len(old.encode()), "写后": len(body.encode())},
+            "字节": {"写前": len(old.encode("utf-8")), "写后": len(body.encode("utf-8"))},
             "备份": os.path.relpath(V().backup_dir, V().root).replace(os.sep, "/"),
             "留档": bak,                          # 空串＝这一次按节流跳过了
             # 落盘后的 mtime，见函数上方那段；改了名就按新名字现走一遍
@@ -2129,10 +2170,13 @@ def save_route(req: dict):
         return _bad(err)
     # 拆完前缀再往下走：三个函数只见库内相对路径，跟单库时一模一样
     req = dict(req, 路径=rel)
-    new_rel = (req.get("新路径") or "").strip()
+    raw_new = req.get("新路径")
+    new_rel = raw_new.strip() if isinstance(raw_new, str) else ""
     if new_rel and nb_multi():
-        pre = v.name + "/"
-        req["新路径"] = new_rel[len(pre):] if new_rel.startswith(pre) else new_rel
+        seg, sep, rest = new_rel.partition("/")
+        if not sep or _fold(seg) != _fold(v.name) or not rest:
+            return _bad(T("只能改文件名"))
+        req["新路径"] = rest
     if req.get("图片"):
         return save_img(req)
     r = new_md(req) if req.get("新建") else save_md(req)
@@ -4543,6 +4587,84 @@ def changes_view(query):
     return {"ok": True, "流水": rows[:n]}
 
 
+_BAK_TAIL_RE = re.compile(r"^\d{8}-\d{6}(?:-\d{3})?\.bak$")
+ARCHIVES_LIST_MAX = 30
+
+
+def archives_view(query):
+    """按对外路径列出这一篇在 `.amnote/backups/` 里的留档（涵盖门户保存与外部覆写）。只读。
+
+    绝不私自新建 `.amnote/backups/`；目录不存在或任一层为符号链接时返回空列表。
+    留档名须精确匹配 `<_flat(rel)>__<时间戳>.bak`，避免同前缀其他笔记串配；
+    每条用 dir_fd + follow_symlinks=False 的 stat 复核为普通文件，拒绝符号链接和 FIFO。
+    """
+    raw = (query.get("path") or [""])[0].strip()
+    v, rel, err = resolve(raw)
+    if err:
+        return _bad(err)
+    if not rel or rel.startswith("/") or "\x00" in rel or ".." in rel.split("/"):
+        return _bad(T("路径不合法"))
+    for seg in rel.split("/"):
+        if not seg or _seg_blocked(seg):
+            return _bad(T("路径不合法"))
+    if not rel.lower().endswith(".md"):
+        return _bad(T("只有 md 能在门户里读源码"))
+    try:
+        full = os.path.realpath(os.path.join(v.root, rel))
+    except (OSError, ValueError):
+        return _bad(T("路径不合法"))
+    if not full.startswith(v.real_root + os.sep):
+        return _bad(T("路径越出库根"))
+    for seg in os.path.relpath(full, v.real_root).split(os.sep):
+        if _seg_blocked(seg):
+            return _bad(T("路径不合法"))
+
+    # fulltext.bak_dir_fd() 缺目录时会 mkdir；只读列举前先确认真实目录已存在
+    # 且 .amnote / .amnote/backups 均非符号链接，绝不私自建目录也不跟链接。
+    bak_dir = v.backup_dir
+    dot_dir = os.path.dirname(bak_dir)
+    if (os.path.islink(dot_dir) or os.path.islink(bak_dir)
+            or not os.path.isdir(bak_dir)):
+        return {"ok": True, "留档": []}
+
+    dfd = fulltext.bak_dir_fd()
+    if dfd is None:
+        return {"ok": True, "留档": []}
+    prefix = _nfc(fulltext._flat(rel) + "__")
+    rows = []
+    try:
+        try:
+            names = os.listdir(dfd)
+        except OSError:
+            return {"ok": True, "留档": []}
+        for fn in names:
+            if "/" in fn or os.sep in fn or ".." in fn:
+                continue
+            norm_fn = _nfc(fn)
+            if not norm_fn.startswith(prefix):
+                continue
+            if not _BAK_TAIL_RE.match(norm_fn[len(prefix):]):
+                continue
+            try:
+                st = os.stat(fn, dir_fd=dfd, follow_symlinks=False)
+            except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            rows.append((st.st_mtime_ns, fn, st.st_mtime, st.st_size))
+    finally:
+        os.close(dfd)
+
+    rows.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    out_list = [{
+        "名称": fn,
+        "时间": datetime.fromtimestamp(mt).strftime("%Y-%m-%d %H:%M:%S"),
+        "字节": size,
+        "本": v.name,
+    } for _, fn, mt, size in rows[:ARCHIVES_LIST_MAX]]
+    return {"ok": True, "留档": out_list}
+
+
 def archive_view(query):
     """读一份留档（门户编辑备份和外部覆写留档同一个目录）。只读。
 
@@ -5337,6 +5459,8 @@ class Handler(SimpleHTTPRequestHandler):
             self._json(json.dumps(meta_view(self._q()), ensure_ascii=False))
         elif route.startswith("/__changes"):
             self._json(json.dumps(changes_view(self._q()), ensure_ascii=False))
+        elif route.startswith("/__archives"):
+            self._json(json.dumps(archives_view(self._q()), ensure_ascii=False))
         elif route.startswith("/__archive"):
             self._json(json.dumps(archive_view(self._q()), ensure_ascii=False))
         elif route.startswith("/__locate"):

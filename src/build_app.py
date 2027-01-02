@@ -306,7 +306,11 @@ NATIVE_SRC = "app_shell.m"
 # 5.18.2 = Conflict banner names its note, safer conflict choices, CRLF kept, and index/checkbox fixes.
 # 5.18.1 = Dock icon stays the closed-app size for purple, green, and blue.
 # 5.18.0 = Coordinated color themes, adaptive app icon, and refined Settings.
-NATIVE_VERSION = ("5.21.0", "74")
+# 5.22.0 = Top-layout UI/UX polish: tab sizing and close-button cleanup, banner/findbar alignment,
+#          full-text Cmd+K and rebuilt search results, unified outline/related floating cards,
+#          reading/editing context tools and diff views, and top-tab Settings redesign.
+# 5.21.0 = Improve performance, editor reliability, multi-window shell, and appearance controls.
+NATIVE_VERSION = ("5.22.0", "75")
 MIN_MACOS = "12.0"
 
 

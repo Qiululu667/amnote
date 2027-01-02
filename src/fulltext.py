@@ -1628,18 +1628,26 @@ def _prune_backups(dfd, trim_per_file=False):
 
 
 def archive_read(name):
-    """按文件名读一份留档。只认 .amnote/backups/ 里的 .bak 文件名，路径穿越进不来。"""
+    """按文件名读一份留档。只认 .amnote/backups/ 里的 .bak 普通文件，逐段 O_NOFOLLOW 防软链。"""
     if (not name or "/" in name or os.sep in name or ".." in name
             or not name.endswith(".bak")):
         return None
-    p = os.path.join(V().backup_dir, name)
-    if not os.path.isfile(p):
+    amnote_dir = os.path.dirname(V().backup_dir)
+    if (os.path.islink(amnote_dir) or not os.path.isdir(amnote_dir)
+            or os.path.islink(V().backup_dir) or not os.path.isdir(V().backup_dir)):
+        return None
+    dfd = bak_dir_fd()
+    if dfd is None:
         return None
     try:
-        with open(p, encoding="utf-8", errors="replace", opener=reg_opener) as f:
+        try:
+            fd = open_regular(name, os.O_RDONLY | _BAK_ONOFOLLOW, dir_fd=dfd)
+        except OSError:
+            return None
+        with os.fdopen(fd, "r", encoding="utf-8", errors="replace") as f:
             return f.read()
-    except OSError:
-        return None
+    finally:
+        os.close(dfd)
 
 
 # ── 门户写入活表：分「门户改的」和「外部改的」 ───────────────

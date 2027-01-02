@@ -142,9 +142,12 @@ static const CGFloat kSoloW = 1020, kSoloH = 940;
 static const CGFloat kSoloMinW = 480, kSoloMinH = 400;
 
 static const CGFloat kFindBarH = 38;
-/// 网页顶栏总高：42px 标签条 + 48px 文档头（5.4 起，地址栏和书签栏撤了）。
-/// 只有查找栏拿它定位——查找栏要吊在文档头下面，不能盖住标签。
+/// 网页顶栏默认回退高：主窗/辅窗 42px 标签条 + 48px 文档头 = 90px；独立阅读窗 52px 顶部留白带。
+/// 查找栏优先使用前端按窗口动态上报的 contentTop，无缓存时回退这两个默认值。
 static const CGFloat kChromeH = 90;
+static const CGFloat kSoloChromeH = 52;
+static const CGFloat kContentTopMin = 0.0;
+static const CGFloat kContentTopMax = 220.0;
 
 /// 菜单校验不许同步等 JS。前端状态变化时会主动推送 {type:'state'}，
 /// 定时器仅作低频兜底，并允许系统合并唤醒，避免空闲时频繁跨进程往返。
@@ -1035,7 +1038,7 @@ static void applyThemeToWindow(NSWindow *window, NSString *theme) {
 
     NSColor *surface = surfaceColorForTheme(gAppliedTheme, window);
     NSColor *chrome = chromeColorForTheme(gAppliedTheme, window);
-    window.backgroundColor = chrome;
+    window.backgroundColor = [window.identifier isEqualToString:@"amn.solo"] ? surface : chrome;
     window.contentView.wantsLayer = YES;
     window.contentView.layer.backgroundColor = surface.CGColor;
     paintWebSurfaces(window, surface);
@@ -1407,6 +1410,10 @@ static void amnInstallDrainHandler(NSFileHandle *rh) {
 @property (nonatomic, copy) NSArray<NSValue *> *dragHoles;
 /// 当前 dragBands 中最大的底边 Y（CSS px），用于拖动热路径动态早退和同步覆盖层高度。
 @property (nonatomic, assign) CGFloat dragMaxBottom;
+/// 前端经 state / dragRegions 上报的内容区顶部起始 Y（CSS px，钳位至 [0, 220]），
+/// 按每块 webview / 窗口独立缓存，驱动原生查找栏 ⌘F 动态定位。
+@property (nonatomic, assign) BOOL hasContentTop;
+@property (nonatomic, assign) CGFloat contentTop;
 /// 记录建这块 webview 时绑定的原始 userContentController，关窗时精准清理 handler。
 @property (nonatomic, strong) WKUserContentController *amnUCC;
 @end
@@ -1475,17 +1482,30 @@ static BOOL amnRectContains(NSRect r, CGFloat x, CGFloat y) {
         && x < r.origin.x + r.size.width && y < r.origin.y + r.size.height;
 }
 
+static BOOL amnPointInRects(CGFloat x, CGFloat y, NSArray<NSValue *> *rects) {
+    for (NSValue *v in rects) {
+        if (amnRectContains(v.rectValue, x, y)) return YES;
+    }
+    return NO;
+}
+
 static BOOL amnPointInDragRegions(CGFloat x, CGFloat y,
                                   NSArray<NSValue *> *bands,
                                   NSArray<NSValue *> *holes) {
-    BOOL inBand = NO;
-    for (NSValue *v in bands) {
-        if (amnRectContains(v.rectValue, x, y)) { inBand = YES; break; }
-    }
-    if (!inBand) return NO;
-    for (NSValue *v in holes) {
-        if (amnRectContains(v.rectValue, x, y)) return NO;
-    }
+    if (!amnPointInRects(x, y, bands)) return NO;
+    if (amnPointInRects(x, y, holes)) return NO;
+    return YES;
+}
+
+/// 解析并钳位前端上报的 contentTop（[0, 220]）。忽略布尔值、非有限数及非数字类型。
+static BOOL amnParseContentTop(id raw, CGFloat *outTop) {
+    if (![raw isKindOfClass:NSNumber.class]) return NO;
+    if (CFGetTypeID((__bridge CFTypeRef)raw) == CFBooleanGetTypeID()) return NO;
+    double v = [(NSNumber *)raw doubleValue];
+    if (!isfinite(v)) return NO;
+    if (v < kContentTopMin) v = kContentTopMin;
+    if (v > kContentTopMax) v = kContentTopMax;
+    if (outTop) *outTop = (CGFloat)v;
     return YES;
 }
 
@@ -1493,7 +1513,7 @@ static NSArray<NSValue *> *amnParseRects(id raw) {
     if (![raw isKindOfClass:NSArray.class]) return @[];
     NSMutableArray<NSValue *> *out = [NSMutableArray array];
     for (id item in (NSArray *)raw) {
-        if (out.count >= 80) break;
+        if (out.count >= 200) break;
         if (![item isKindOfClass:NSArray.class]) continue;
         NSArray *a = item;
         if (a.count != 4) continue;
@@ -1544,6 +1564,33 @@ static BOOL amnWindowPointHitsControl(NSWindow *window, NSPoint inWindow) {
 static const CGFloat kDragOverlayH = 160.0;
 static const CGFloat kDragOverlayMaxH = 240.0;
 
+@interface AMNDragOverlay : NSView
+@property (nonatomic, weak) PortalWebView *web;
+@end
+
+/// 显示中的原生浮层子视图（如 ⌘F 查找栏）始终优先接点击，绝不被拖窗或网页透传劫持。
+static BOOL amnContentPointHitsNativeOverlay(NSView *content, NSPoint local) {
+    if (!content) return NO;
+    for (NSView *sub in content.subviews) {
+        if (sub.isHidden) continue;
+        if ([sub isKindOfClass:PortalWebView.class] || [sub isKindOfClass:AMNDragOverlay.class]) continue;
+        if (NSPointInRect(local, sub.frame)) return YES;
+    }
+    return NO;
+}
+
+/// 页面缩放倍率（macOS 14+ 支持 WKWebView.pageZoom；异常值或旧系统回退 1.0）。
+/// 网页通过 dragRegions / contentTop / menu 上报的矩形和坐标均为 CSS 像素，
+/// 与 AppKit 点坐标之间相差一个 pageZoom 倍率（pt = css * zoom）。
+static CGFloat amnWebPageZoom(WKWebView *web) {
+    if (!web) return 1.0;
+    if (@available(macOS 14.0, *)) {
+        CGFloat z = web.pageZoom;
+        if (isfinite(z) && z > 0.1) return z;
+    }
+    return 1.0;
+}
+
 static BOOL amnContentPointStartsDrag(NSWindow *window, PortalWebView *web, NSPoint local) {
     if (!web || !window) return NO;
     if (window.styleMask & NSWindowStyleMaskFullScreen) return NO;
@@ -1551,18 +1598,22 @@ static BOOL amnContentPointStartsDrag(NSWindow *window, PortalWebView *web, NSPo
     if (!bands.count) return NO;
     NSRect frame = web.frame;
     if (!NSPointInRect(local, frame)) return NO;
-    CGFloat cssX = local.x - NSMinX(frame);
-    CGFloat cssY = NSMaxY(frame) - local.y;
-    // 快速坐标早退：按当前网页上报的 bands 实际最大底边动态截断，既兼容 1–2 条横幅，
+    CGFloat ptX = local.x - NSMinX(frame);
+    CGFloat ptY = NSMaxY(frame) - local.y;
+    // 外缘留给系统缩放，左边约 74pt 是红绿灯（均为原生 AppKit 点坐标，不随 pageZoom 缩放）。
+    if (ptX < 74 || ptY < kDragEdge) return NO;
+    if (ptX > NSWidth(frame) - kDragEdge) return NO;
+    CGFloat zoom = amnWebPageZoom(web);
+    CGFloat cssX = ptX / zoom;
+    CGFloat cssY = ptY / zoom;
+    // 快速坐标早退：按当前网页上报的 bands 实际最大底边动态截断（CSS px），既兼容 1–2 条横幅，
     // 又让正文区 60–120Hz 鼠标移动直接 O(1) 返回、不查系统按钮 frame。
     CGFloat topLimit = web.dragMaxBottom > 0 ? (web.dragMaxBottom + 8.0) : kDragOverlayH;
     if (cssY > topLimit) return NO;
-    // 外缘留给缩放。左边约 74px 是红绿灯，让回系统，不拿来拖。
-    if (cssX < 74 || cssY < kDragEdge) return NO;
-    if (cssX > NSWidth(frame) - kDragEdge) return NO;
-    if (!amnPointInDragRegions(cssX, cssY, bands, web.dragHoles)) return NO;
     NSView *content = window.contentView;
     if (!content) return NO;
+    if (amnContentPointHitsNativeOverlay(content, local)) return NO;
+    if (!amnPointInDragRegions(cssX, cssY, bands, web.dragHoles)) return NO;
     if (amnWindowPointHitsControl(window, [content convertPoint:local toView:nil])) return NO;
     return YES;
 }
@@ -1597,10 +1648,6 @@ static void amnPerformWindowDrag(NSWindow *window, NSEvent *event) {
         }
     }
 }
-
-@interface AMNDragOverlay : NSView
-@property (nonatomic, weak) PortalWebView *web;
-@end
 
 @implementation AMNDragOverlay
 
@@ -1762,7 +1809,49 @@ static BOOL amnSoloShouldDrag(NSWindow *window, NSEvent *event) {
     return amnContentPointStartsDrag(window, web, local);
 }
 
-@implementation AMNWindow
+/// 独立阅读窗（amn.solo）保留系统标题与代理图标，顶部约 28pt 的 NSTitlebarView
+/// 盖在 contentView 之上。当用户点击 52px 顶部留白带右侧的网页微工具按钮（前端已
+/// 上报进 dragRegions.holes）且落点在标题栏高度内时，标题栏会截走点击导致上半截
+/// 失灵或误触双击缩放。仅在系统 hitTest 确实未落进 contentView 且落点命中 dragHoles
+/// （并避开红绿灯、代理图标、窗口缩放边与查找栏）时，返回网页视图，完整透传点击。
+static NSView *amnSoloHoleTarget(NSWindow *window, NSEvent *event) {
+    if (!window || !event) return nil;
+    if (event.buttonNumber != 0) return nil;
+    if (event.window && event.window != window) return nil;
+    if (![window.identifier isEqualToString:@"amn.solo"]) return nil;
+    if (window.styleMask & NSWindowStyleMaskFullScreen) return nil;
+    if (window.attachedSheet) return nil;
+    NSView *content = window.contentView;
+    PortalWebView *web = amnFindWeb(content);
+    if (!web || !content) return nil;
+    NSArray<NSValue *> *holes = web.dragHoles;
+    if (!holes.count) return nil;
+    NSPoint inWindow = event.locationInWindow;
+    NSPoint local = [content convertPoint:inWindow fromView:nil];
+    NSRect frame = web.frame;
+    if (!NSPointInRect(local, frame)) return nil;
+    CGFloat ptX = local.x - NSMinX(frame);
+    CGFloat ptY = NSMaxY(frame) - local.y;
+    if (ptX < kDragEdge || ptY < kDragEdge) return nil;
+    if (ptX > NSWidth(frame) - kDragEdge || ptY > NSHeight(frame) - kDragEdge) return nil;
+    if (amnContentPointHitsNativeOverlay(content, local)) return nil;
+    if (amnWindowPointHitsControl(window, inWindow)) return nil;
+    CGFloat zoom = amnWebPageZoom(web);
+    CGFloat cssX = ptX / zoom;
+    CGFloat cssY = ptY / zoom;
+    if (!amnPointInRects(cssX, cssY, holes)) return nil;
+    NSView *themeFrame = content.superview;
+    if (!themeFrame) return nil;
+    NSView *hit = [themeFrame hitTest:inWindow];
+    if (hit && [hit isDescendantOf:content]) return nil;
+    NSPoint inTheme = [themeFrame convertPoint:inWindow fromView:nil];
+    NSView *target = [content hitTest:inTheme];
+    return (target && [target isDescendantOf:web]) ? target : nil;
+}
+
+@implementation AMNWindow {
+    __weak NSView *_soloHoleMouseView;
+}
 
 - (instancetype)initWithContentRect:(NSRect)contentRect
                           styleMask:(NSWindowStyleMask)style
@@ -1776,13 +1865,41 @@ static BOOL amnSoloShouldDrag(NSWindow *window, NSEvent *event) {
 - (void)sendEvent:(NSEvent *)event {
     // 拖动自己会再进事件循环。同一下点击不能再进来一次，否则套住。
     static BOOL dragging = NO;
-    if (!dragging && event.type == NSEventTypeLeftMouseDown && amnSoloShouldDrag(self, event)) {
-        dragging = YES;
-        @try {
-            amnPerformWindowDrag(self, event);
-        } @finally {
-            dragging = NO;
+    if (event.type == NSEventTypeLeftMouseDown) {
+        _soloHoleMouseView = nil;
+        if (!dragging && amnSoloShouldDrag(self, event)) {
+            dragging = YES;
+            @try {
+                amnPerformWindowDrag(self, event);
+            } @finally {
+                dragging = NO;
+            }
+            return;
         }
+        NSView *holeTarget = amnSoloHoleTarget(self, event);
+        if (holeTarget) {
+            if (!NSApp.isActive) [NSApp activateIgnoringOtherApps:YES];
+            if (!self.isKeyWindow) [self makeKeyAndOrderFront:nil];
+            PortalWebView *web = amnFindWeb(self.contentView);
+            if (web) {
+                NSResponder *fr = self.firstResponder;
+                if (![fr isKindOfClass:NSView.class] || ![(NSView *)fr isDescendantOf:web]) {
+                    [self makeFirstResponder:web];
+                }
+            }
+            _soloHoleMouseView = holeTarget;
+            [holeTarget mouseDown:event];
+            return;
+        }
+    } else if (event.type == NSEventTypeLeftMouseDragged && _soloHoleMouseView) {
+        NSView *v = _soloHoleMouseView;
+        if ((NSEvent.pressedMouseButtons & 1) == 0) _soloHoleMouseView = nil;
+        [v mouseDragged:event];
+        return;
+    } else if (event.type == NSEventTypeLeftMouseUp && _soloHoleMouseView) {
+        NSView *v = _soloHoleMouseView;
+        _soloHoleMouseView = nil;
+        [v mouseUp:event];
         return;
     }
     [super sendEvent:event];
@@ -2509,6 +2626,11 @@ static void amnArmEscapeMonitor(void) {
     _web.UIDelegate = nil;
     _web.onEscape = nil;
     _web.onPasteSnap = nil;
+    _web.dragBands = nil;
+    _web.dragHoles = nil;
+    _web.dragMaxBottom = 0;
+    _web.hasContentTop = NO;
+    _web.contentTop = 0;
     [_web loadHTMLString:@"" baseURL:nil];
     // 独立文稿窗口可能跟主窗口共用同一个 userContentController；没有存活窗口共用时再摘 handler。
     WKUserContentController *oldUCC = _web.amnUCC ?: _ucc;
@@ -2733,9 +2855,11 @@ static void amnArmEscapeMonitor(void) {
             _findHostWin = nil;
             _findHostWeb = nil;
         }
+        NSUInteger winIdx = [_soloWins indexOfObject:win];
+        WKWebView *idxWeb = (winIdx != NSNotFound && winIdx < _soloWebs.count) ? _soloWebs[winIdx] : nil;
         NSMutableArray<WKUserContentController *> *closedUCCs = [NSMutableArray array];
         for (WKWebView *w in [_soloWebs copy]) {
-            if (w.window != win) continue;
+            if (w.window != win && w != idxWeb) continue;
             [w stopLoading];
             w.navigationDelegate = nil;
             w.UIDelegate = nil;
@@ -2743,6 +2867,11 @@ static void amnArmEscapeMonitor(void) {
                 PortalWebView *pw = (PortalWebView *)w;
                 pw.onEscape = nil;
                 pw.onPasteSnap = nil;
+                pw.dragBands = nil;
+                pw.dragHoles = nil;
+                pw.dragMaxBottom = 0;
+                pw.hasContentTop = NO;
+                pw.contentTop = 0;
                 if (pw.amnUCC && ![closedUCCs containsObject:pw.amnUCC]) {
                     [closedUCCs addObject:pw.amnUCC];
                 }
@@ -2791,20 +2920,36 @@ static void amnArmEscapeMonitor(void) {
     amnArmEscapeMonitor();
     dispatch_async(dispatch_get_main_queue(), ^{
         applySeamlessChrome(window);
+        if (self->_findBar && !self->_findBar.hidden && self->_findHostWin == window) {
+            [self layoutFindBarInWindow:window];
+        }
         amnArmEscapeMonitor();
     });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         applySeamlessChrome(window);
+        if (self->_findBar && !self->_findBar.hidden && self->_findHostWin == window) {
+            [self layoutFindBarInWindow:window];
+        }
         amnArmEscapeMonitor();
     });
 }
 
 - (void)windowDidExitFullScreen:(NSNotification *)n {
     NSWindow *window = n.object;
-    dispatch_async(dispatch_get_main_queue(), ^{ applySeamlessChrome(window); });
+    dispatch_async(dispatch_get_main_queue(), ^{
+        applySeamlessChrome(window);
+        if (self->_findBar && !self->_findBar.hidden && self->_findHostWin == window) {
+            [self layoutFindBarInWindow:window];
+        }
+    });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{ applySeamlessChrome(window); });
+                   dispatch_get_main_queue(), ^{
+        applySeamlessChrome(window);
+        if (self->_findBar && !self->_findBar.hidden && self->_findHostWin == window) {
+            [self layoutFindBarInWindow:window];
+        }
+    });
 }
 
 /// 菜单校验读的是上一扇窗的缓存。切到辅窗立刻按 ⌘W，会把别人的 isStart 用在这里。
@@ -3045,20 +3190,90 @@ static void amnArmEscapeMonitor(void) {
     [content addSubview:bar];
 }
 
+/// 仅返回当前存活且已登记的归属窗口，绝不回退 _win，防止多窗串窗或已关窗迟到消息污染主窗。
+- (NSWindow *)ownedWindowForWebView:(WKWebView *)web {
+    if (!web) return nil;
+    if (web == _web) return _win;
+    NSUInteger i = [_soloWebs indexOfObject:web];
+    if (i != NSNotFound && i < _soloWins.count) return _soloWins[i];
+    return nil;
+}
+
+- (PortalWebView *)webViewForWindow:(NSWindow *)win {
+    if (!win) return nil;
+    if (win == _win) return _web;
+    NSUInteger i = [_soloWins indexOfObject:win];
+    if (i != NSNotFound && i < _soloWebs.count) {
+        WKWebView *w = _soloWebs[i];
+        if ([w isKindOfClass:PortalWebView.class]) return (PortalWebView *)w;
+    }
+    return nil;
+}
+
+/// 按发件 webView 缓存该窗的 contentTop；若值变动且查找栏正显示于该窗，实时更新顶部偏移。
+- (void)updateContentTopFromValue:(id)raw forWebView:(WKWebView *)web {
+    if (![web isKindOfClass:PortalWebView.class]) return;
+    NSWindow *win = [self ownedWindowForWebView:web];
+    if (!win) return;
+    CGFloat top = 0.0;
+    if (!amnParseContentTop(raw, &top)) return;
+    PortalWebView *pw = (PortalWebView *)web;
+    BOOL changed = !pw.hasContentTop || fabs(pw.contentTop - top) >= 0.01;
+    pw.hasContentTop = YES;
+    pw.contentTop = top;
+    if (changed && _findBar && !_findBar.hidden && _findHostWin == win) {
+        [self layoutFindBarInWindow:win];
+    }
+}
+
 - (CGFloat)findBarTopOffsetForWindow:(NSWindow *)win {
-    // 独立阅读窗只有 52px 的顶部拖动带，主窗和完整浏览器辅窗是 42+48=90px 顶栏。
-    return [self isSoloWindow:win] ? 52.0 : kChromeH;
+    PortalWebView *pw = [self webViewForWindow:win];
+    CGFloat zoom = amnWebPageZoom(pw);
+    CGFloat baseTop;
+    if (pw && pw.hasContentTop) {
+        baseTop = pw.contentTop;
+        if (baseTop < kContentTopMin) baseTop = kContentTopMin;
+        if (baseTop > kContentTopMax) baseTop = kContentTopMax;
+    } else {
+        // 无前端上报缓存时回退默认值：独立阅读窗 52px 顶部留白带，主窗和完整浏览器辅窗 42+48=90px 顶栏。
+        baseTop = [self isSoloWindow:win] ? kSoloChromeH : kChromeH;
+    }
+    return baseTop * zoom;
+}
+
+- (void)syncDragOverlayForWindow:(NSWindow *)win {
+    if (!win) return;
+    PortalWebView *pw = [self webViewForWindow:win];
+    NSView *content = win.contentView;
+    if (!pw || ![content isKindOfClass:AMNContentView.class]) return;
+    AMNDragOverlay *drag = ((AMNContentView *)content).dragOverlay;
+    if (!drag) return;
+    CGFloat zoom = amnWebPageZoom(pw);
+    CGFloat maxB = pw.dragMaxBottom;
+    CGFloat maxH = kDragOverlayMaxH * MAX(1.0, zoom);
+    CGFloat wantH = maxB > 0 ? MIN(maxH, ceil(maxB * zoom + 8.0)) : 0.0;
+    CGFloat h = MIN(wantH, NSHeight(content.bounds));
+    NSRect nf = NSMakeRect(0, MAX(0.0, NSHeight(content.bounds) - h),
+                           NSWidth(content.bounds), h);
+    if (!NSEqualRects(drag.frame, nf)) drag.frame = nf;
+}
+
+- (void)layoutFindBarInWindow:(NSWindow *)host {
+    NSView *content = host.contentView;
+    if (!content || !_findBar || _findBar.superview != content) return;
+    CGFloat h = NSHeight(content.bounds), w = NSWidth(content.bounds);
+    CGFloat topOffset = [self findBarTopOffsetForWindow:host];
+    CGFloat maxY = MAX(0.0, h - kFindBarH);
+    CGFloat y = MAX(0.0, MIN(maxY, h - topOffset - kFindBarH));
+    NSRect nf = NSMakeRect(0, y, w, kFindBarH);
+    if (!NSEqualRects(_findBar.frame, nf)) {
+        _findBar.frame = nf;
+    }
 }
 
 - (void)relayout {
-    NSWindow *host = _findHostWin ?: _win;
-    NSView *content = host.contentView;
-    if (content && _findBar && _findBar.superview == content) {
-        CGFloat h = content.bounds.size.height, w = content.bounds.size.width;
-        CGFloat chromeH = [self findBarTopOffsetForWindow:host];
-        _findBar.frame = NSMakeRect(0, MAX(0.0, h - chromeH - kFindBarH), w, kFindBarH);
-    }
-    if (_win.contentView && _web) {
+    [self layoutFindBarInWindow:(_findHostWin ?: _win)];
+    if (_win.contentView && _web && !NSEqualRects(_web.frame, _win.contentView.bounds)) {
         _web.frame = _win.contentView.bounds;
     }
 }
@@ -3204,8 +3419,6 @@ static void amnArmEscapeMonitor(void) {
            completionHandler:^(id r, NSError *e) {
         typeof(self) me = weakSelf;
         if (!me) return;
-        // 快速切窗时丢弃旧窗迟到的响应，避免覆写当前窗的菜单状态。
-        if (web != [me activeWeb]) return;
         NSDictionary *d = nil;
         if ([r isKindOfClass:NSDictionary.class]) {
             d = r;                                   // 门户直接返回对象也认
@@ -3214,6 +3427,11 @@ static void amnArmEscapeMonitor(void) {
                         [r dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
             if ([o isKindOfClass:NSDictionary.class]) d = o;
         }
+        if (d && d[@"contentTop"] != nil) {
+            [me updateContentTopFromValue:d[@"contentTop"] forWebView:web];
+        }
+        // 快速切窗时丢弃旧窗迟到的响应，避免覆写当前窗的菜单状态。
+        if (web != [me activeWeb]) return;
         me->_state = d;
         me->_stateOK = (d != nil);
         [me syncFromState];
@@ -3287,9 +3505,9 @@ static void amnArmEscapeMonitor(void) {
         return;
     }
 
-    // 前端主动推送的菜单状态快照：仅采纳当前激活窗，消除高频轮询空转。
+    // 前端主动推送的状态快照：contentTop 按发件窗独立缓存（绝不串窗），
+    // 菜单状态仅采纳当前激活窗，消除高频轮询空转。
     if ([type isEqualToString:@"state"]) {
-        if (message.webView != [self activeWeb]) return;
         id raw = m[@"state"];
         NSDictionary *d = nil;
         if ([raw isKindOfClass:NSDictionary.class]) {
@@ -3300,6 +3518,11 @@ static void amnArmEscapeMonitor(void) {
                                                    options:0 error:nil];
             if ([o isKindOfClass:NSDictionary.class]) d = o;
         }
+        id topVal = (d && d[@"contentTop"] != nil) ? d[@"contentTop"] : m[@"contentTop"];
+        if (topVal != nil) {
+            [self updateContentTopFromValue:topVal forWebView:message.webView];
+        }
+        if (message.webView != [self activeWeb]) return;
         if (d) {
             _state = d;
             _stateOK = YES;
@@ -3315,11 +3538,12 @@ static void amnArmEscapeMonitor(void) {
     }
 
     // 标签条空白、以及独立阅读窗顶上那条空白的位置。主窗、辅窗、独立阅读窗都要，
-    // 排在按窗口分岔之前。独立阅读窗的拖动手势在 AMNWindow sendEvent: 里，
+    // 排在按窗口分岔之前。独立阅读窗的拖动手势与顶部挖洞透传在 AMNWindow sendEvent: 里，
     // 区域仍然写在发件的这块 webview 上。
     if ([type isEqualToString:@"dragRegions"]) {
         WKWebView *host = message.webView;
-        if ([host isKindOfClass:PortalWebView.class]) {
+        NSWindow *hostWin = [self ownedWindowForWebView:host];
+        if (hostWin && [host isKindOfClass:PortalWebView.class]) {
             PortalWebView *pw = (PortalWebView *)host;
             NSArray<NSValue *> *bands = amnParseRects(m[@"bands"]);
             pw.dragBands = bands;
@@ -3330,16 +3554,9 @@ static void amnArmEscapeMonitor(void) {
                 if (b > maxB) maxB = b;
             }
             pw.dragMaxBottom = maxB;
-            NSView *content = pw.window.contentView;
-            if ([content isKindOfClass:AMNContentView.class]) {
-                AMNDragOverlay *drag = ((AMNContentView *)content).dragOverlay;
-                if (drag) {
-                    CGFloat wantH = MIN(kDragOverlayMaxH, MAX(kDragOverlayH, ceil(maxB + 8.0)));
-                    CGFloat h = MIN(wantH, NSHeight(content.bounds));
-                    NSRect nf = NSMakeRect(0, MAX(0.0, NSHeight(content.bounds) - h),
-                                           NSWidth(content.bounds), h);
-                    if (!NSEqualRects(drag.frame, nf)) drag.frame = nf;
-                }
+            [self syncDragOverlayForWindow:hostWin];
+            if (m[@"contentTop"] != nil) {
+                [self updateContentTopFromValue:m[@"contentTop"] forWebView:pw];
             }
         }
         return;
@@ -3842,8 +4059,7 @@ static NSString *AMNRewriteDataURIs(NSString *html, NSMutableArray *outFiles) {
     // 坐标：门户给的是 CSS 像素、webView 左上为原点。先按页面缩放折算成点。
     // y 只有在视图不是 flipped（原点在左下）时才需要翻过来 —— WKWebView 在本机
     // 是 flipped 的，无条件翻会把菜单弹到上下镜像的位置，所以按 isFlipped 判。
-    CGFloat zoom = 1.0;
-    if (@available(macOS 14.0, *)) { zoom = targetWeb.pageZoom > 0 ? targetWeb.pageZoom : 1.0; }
+    CGFloat zoom = amnWebPageZoom(targetWeb);
     CGFloat x = [m[@"x"] doubleValue] * zoom;
     CGFloat y = [m[@"y"] doubleValue] * zoom;
     CGFloat yy = targetWeb.isFlipped ? y : targetWeb.bounds.size.height - y;
@@ -4315,20 +4531,32 @@ static NSString *AMNRewriteDataURIs(NSString *html, NSMutableArray *outFiles) {
 
 - (void)reloadPortal:(id)s { [[self activeWeb] reload]; }
 
+- (void)applyPageZoom:(CGFloat)zoom onWebView:(WKWebView *)web {
+    if (!web) return;
+    if (@available(macOS 14.0, *)) web.pageZoom = zoom;
+    NSWindow *host = [self ownedWindowForWebView:web];
+    if (host) {
+        [self syncDragOverlayForWindow:host];
+        if (_findBar && !_findBar.hidden && _findHostWin == host) {
+            [self layoutFindBarInWindow:host];
+        }
+    }
+}
+
 - (void)zoomIn:(id)s {
     WKWebView *web = [self activeWeb];
     if (!web) return;
-    if (@available(macOS 14.0, *)) web.pageZoom = MIN(web.pageZoom + 0.1, 3.0);
+    if (@available(macOS 14.0, *)) [self applyPageZoom:MIN(web.pageZoom + 0.1, 3.0) onWebView:web];
 }
 - (void)zoomOut:(id)s {
     WKWebView *web = [self activeWeb];
     if (!web) return;
-    if (@available(macOS 14.0, *)) web.pageZoom = MAX(web.pageZoom - 0.1, 0.5);
+    if (@available(macOS 14.0, *)) [self applyPageZoom:MAX(web.pageZoom - 0.1, 0.5) onWebView:web];
 }
 - (void)zoomReset:(id)s {
     WKWebView *web = [self activeWeb];
     if (!web) return;
-    if (@available(macOS 14.0, *)) web.pageZoom = 1.0;
+    if (@available(macOS 14.0, *)) [self applyPageZoom:1.0 onWebView:web];
 }
 
 /// 重扫全库一律交给门户（AMN.rescan 自己带着口令发 POST）。
